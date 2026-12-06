@@ -8,8 +8,12 @@ from __future__ import annotations
 from . import sources as S
 
 
-def _manifest() -> "object":
-    from fd_open_data_protocol.schema import CapabilitySpec, DatasourceManifest
+def _manifest():
+    try:
+        from fd_open_data_protocol.schema import CapabilitySpec, DatasourceManifest
+    except ModuleNotFoundError:
+        # 协议未安装时返回占位对象；注册时会由 fd-open-data-mcp 实例化
+        return None
 
     return DatasourceManifest(
         version="1",
