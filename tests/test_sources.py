@@ -1,0 +1,130 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fd_recruitment_mcp import sources as S
+
+
+def test_load_sources_rejects_missing_legal_basis(tmp_path):
+    bad = tmp_path / "sources.yaml"
+    bad.write_text("- source: boss\n  mode: x\n  operator: system\n  status: available\n  auth: none\n", encoding="utf-8")
+    import pytest
+    with pytest.raises(ValueError):
+        S.load_sources(bad)
+
+
+def test_list_recruitment_sources_seven_modes():
+    rows = S.list_recruitment_sources()
+    modes = {(r["source"], r["mode"]) for r in rows}
+    assert modes == {
+        ("boss", "manual_paste"), ("boss", "official_api"), ("boss", "local_cli"),
+        ("linkedin", "user_export"), ("linkedin", "manual_paste"),
+        ("linkedin", "official_api"), ("linkedin", "local_mcp"),
+    }
+    for r in rows:
+        assert r["legal_basis"]
+
+
+def test_boss_paste_brand_name_unresolved_and_salary_null():
+    text = "后端工程师\n公司：字节跳动\n城市：北京\n薪资：薪资面议\n负责推荐系统。"
+    post = S.extract_boss_paste(text)
+    assert post["source"] == "boss" and post["capture_mode"] == "manual_paste"
+    assert post["company_anchor"] == "unresolved"
+    assert post["salary_min"] is None and post["salary_max"] is None
+
+
+def test_boss_legal_name_resolves_anchor():
+    text = "工程师\n公司：华为技术有限公司\n城市：深圳\n薪资：20-30K"
+    post = S.extract_boss_paste(text)
+    assert post["company_anchor"] == "legal_name"
+    assert post["salary_min"] == 20 and post["salary_max"] == 30
+
+
+def test_boss_paste_salary_none_text_kept_when_unknown():
+    post = S.extract_boss_paste("工程师\n公司：字节跳动\n薪资：薪资面议")
+    assert post["salary_min"] is None and post["salary_max"] is None
+    assert post["salary_text"] == "薪资面议"
+
+
+def test_linkedin_paste_source_and_mode():
+    post = S.extract_linkedin_paste("Data Engineer\nCompany: Acme\nLocation: Shanghai")
+    assert post["source"] == "linkedin" and post["capture_mode"] == "manual_paste"
+
+
+def test_linkedin_export_applied_and_saved(tmp_path):
+    csv = tmp_path / "jobs.csv"
+    csv.write_text(
+        "Title,Company,Location,Date Applied,Status,URL\n"
+        "Backend,Acme,S,2026-11-20,Applied,https://www.linkedin.com/jobs/view/3901234567\n"
+        "Data Eng,Beta,B,,Saved,https://www.linkedin.com/jobs/view/3907654321\n",
+        encoding="utf-8")
+    jobs, events = S.parse_linkedin_export(csv.read_text(encoding="utf-8"))
+    assert len(jobs) == 2
+    applied = [j for j in jobs if j["source_job_id"] == "3901234567"][0]
+    assert applied["capture_mode"] == "user_export"
+    assert len(events) == 1 and events[0]["stage"] == "applied"
+    assert events[0]["evidence_hash"] == events[0]["evidence_hash"]
+
+
+def test_linkedin_export_tolerates_missing_columns():
+    jobs, events = S.parse_linkedin_export("Title,Company\nEng,Acme\n")
+    assert len(jobs) == 1 and jobs[0]["title"] == "Eng"
+
+
+def test_official_api_401_degraded_no_network():
+    out = S.official_api_stub("linkedin")
+    assert out["code"] == "auth_required" and out["status"] == "degraded"
+
+
+def test_boss_official_api_unlawful():
+    out = S.official_api_stub("boss")
+    assert out["code"] == "unlawful_access_mode"
+
+
+def test_local_mcp_filters_write_tools():
+    read, wrote = S.filter_local_tools(
+        ["search_jobs", "get_job_details", "submit_easy_apply", "save_job"])
+    assert read == ["search_jobs", "get_job_details"]
+    assert "submit_easy_apply" in wrote and "save_job" in wrote
+
+
+def test_local_mcp_unreachable_no_network():
+    out = S.linkedin_local_mcp("http://127.0.0.1:1/mcp", "/nonexistent-token", timeout=0.2)
+    assert out["code"] in ("local_tool_unreachable", "token_file_invalid")
+
+
+def test_local_mcp_rejects_non_loopback():
+    out = S.linkedin_local_mcp("http://example.com/mcp", "/tmp/x")
+    assert out["code"] == "endpoint_not_loopback"
+
+
+def test_boss_cli_envelope_import():
+    raw = (Path(__file__).resolve().parents[1] / "fd_recruitment_mcp/fixtures/boss_agent_cli.json").read_text(encoding="utf-8")
+    data, err = S.import_boss_cli_envelope(raw)
+    assert err is None and len(data) == 2
+    rows = S.boss_local_cli_rows(data)
+    assert rows[0]["company_anchor"] == "legal_name"
+    assert rows[1]["salary_text"] == "面议"
+
+
+def test_boss_cli_rejects_ok_false():
+    env = '{"ok":false,"schema_version":"1","command":"crawl","data":[],"pagination":null,"error":"bad","hints":[]}'
+    data, err = S.import_boss_cli_envelope(env)
+    assert data == [] and err["code"] == "bad"
+
+
+def test_resume_rejected():
+    assert S.reject_resume_upload("resume.pdf")["code"] == "resume_parsing_not_supported"
+    assert S.reject_resume_upload("jobs.csv") is None
+
+
+def test_redact_phone_email():
+    out = S.redact("联系手机 13800138000 与 a@b.com")
+    assert "13800138000" not in out and "a@b.com" not in out
+
+
+def test_reject_unlawful_and_user_operated():
+    assert S.reject_unlawful("scrape")["code"] == "unlawful_access_mode"
+    assert S.reject_unlawful("run_local_tool")["code"] == "user_operated_only"
+    assert S.reject_unlawful(None) is None

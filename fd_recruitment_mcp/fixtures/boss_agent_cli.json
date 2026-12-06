@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "schema_version": "1.0",
+  "command": "search",
+  "data": [
+    {"job_id": "boss-1", "title": "后端工程师", "company": "华为技术有限公司", "city": "深圳", "salary": "20-30K"},
+    {"job_id": "boss-2", "title": "前端工程师", "company": "字节跳动", "city": "北京", "salary": "面议"}
+  ],
+  "pagination": {"page": 1, "total": 2},
+  "error": null,
+  "hints": []
+}

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fd-recruitment-mcp"
+dynamic = ["version"]
+description = "招聘来源连接器：把一个岗位变成带来源、时间、捕获方式与企业主体锚状态的记录（手动粘贴 / 用户导出 / 只读本地桥 / 官方 401 stub）。"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "FindDataTechnology" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+]
+dependencies = [
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+# MCP 服务面（server.py 只在 build_mcp() 里 import fastmcp）
+mcp = ["fastmcp>=4.2.4,<5", "uvicorn>=0.29"]
+dev = ["pytest"]
+
+# DatasourceCatalog 自动发现的注册面（fd-open-data-protocol）
+[project.entry-points."fd_open_data_mcp.datasources"]
+fd-recruitment-mcp = "fd_recruitment_mcp.catalog:CATALOG"
+
+[project.scripts]
+fd-recruitment-mcp = "fd_recruitment_mcp.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "fd_recruitment_mcp.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["fd_recruitment_mcp*"]
+
+[tool.setuptools.package-data]
+fd_recruitment_mcp = ["sources.yaml", "fixtures/*"]

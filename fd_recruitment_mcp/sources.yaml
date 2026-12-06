@@ -1,0 +1,55 @@
+# 招聘来源注册表。加载器拒绝缺 legal_basis 的条目（fail closed）。
+# 首版矩阵见 design.md 决策 1：系统侧只 manual_paste / user_export；本机侧只读桥。
+- source: boss
+  mode: manual_paste
+  operator: system
+  status: available
+  auth: none
+  legal_basis: "用户自行提供文本；不接入平台"
+  fields: [title, company, location, salary_text, description]
+- source: boss
+  mode: official_api
+  operator: system
+  status: unsupported
+  auth: enterprise-written-agreement
+  legal_basis: "BOSS《招聘行为管理规范》9.1 禁止第三方 ATS/插件接入"
+  fields: []
+  reason: "协议禁止；无公开开放平台文档，除非书面授权"
+- source: boss
+  mode: local_cli
+  operator: user
+  status: experimental
+  auth: user-runs-boss-agent-cli
+  legal_basis: "用户自跑只读 CLI，系统只导入 JSON/CSV"
+  fields: [title, company, location, salary_text]
+  reason: "账号风险由用户承担"
+- source: linkedin
+  mode: user_export
+  operator: system
+  status: available
+  auth: user-export-zip
+  legal_basis: "用户自己的数据导出；只解析 Jobs.csv 的岗位/申请字段"
+  fields: [title, company, location, applied_at, status, url]
+- source: linkedin
+  mode: manual_paste
+  operator: system
+  status: available
+  auth: none
+  legal_basis: "用户自行提供文本；不接入平台"
+  fields: [title, company, location, salary_text, description]
+- source: linkedin
+  mode: official_api
+  operator: system
+  status: gated
+  auth: apply-connect/rsc
+  legal_basis: "LinkedIn 合作方协议；Job Posting API 不对新伙伴开放"
+  fields: []
+  reason: "需 Apply Connect/RSC 凭据；首版只有 401 stub"
+- source: linkedin
+  mode: local_mcp
+  operator: user
+  status: experimental
+  auth: user-runs-linkedin-mcp-server
+  legal_basis: "用户自跑只读 MCP，系统只连只读工具"
+  fields: [title, company, location, url]
+  reason: "账号风险由用户承担"

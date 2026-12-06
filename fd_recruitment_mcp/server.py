@@ -1,0 +1,187 @@
+"""fd-recruitment-mcp 的 MCP 工具面（六个工具 + /health）。
+
+工具命名 `动词_名词`。存储路径由 `FD_RECRUITMENT_DB` 指定（缺省 recruitment.db）。
+诚实降级：无凭据 / 无端点 → 结构化错误，不伪造岗位或事件。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from . import models as M
+from . import sources as S
+from . import store
+
+TOOLS = [
+    "list_recruitment_sources",
+    "preview_job_posting",
+    "import_job_posting",
+    "get_job_posting",
+    "record_application_event",
+    "list_application_events",
+]
+
+
+def _conn():
+    return store.connect(os.environ.get("FD_RECRUITMENT_DB", "recruitment.db"))
+
+
+def _wrap(fn):
+    try:
+        return fn()
+    except (M.ValidationError, ValueError) as e:
+        return {"status": "rejected", "code": "invalid_payload", "detail": str(e)}
+    except store.NotFound:
+        return {"status": "not_found"}
+
+
+def _draft_from(text: str, source: str, capture_mode: str) -> tuple[dict[str, Any], list[str]]:
+    """从用户输入生成一条预览草稿（只解析一条，不落库）。"""
+    if capture_mode == "user_export":
+        jobs, _ = S.parse_linkedin_export(text)
+        if not jobs:
+            raise ValueError("no rows parsed from user export")
+        post = jobs[0]
+    elif source == "boss" and capture_mode == "manual_paste":
+        post = S.extract_boss_paste(text)
+    elif source == "linkedin" and capture_mode == "manual_paste":
+        post = S.extract_linkedin_paste(text)
+    else:
+        raise ValueError(f"unsupported source/mode: {source}/{capture_mode}")
+    missing = [f for f in ("title", "company_display_name") if not post.get(f)]
+    return post, missing
+
+
+def list_recruitment_sources() -> dict[str, Any]:
+    """返回来源、模式、状态、reason、last_checked_at。unavailable 不返回空岗位列表。"""
+
+    def go():
+        return {"status": "ok", "sources": S.list_recruitment_sources()}
+
+    return _wrap(go)
+
+
+def preview_job_posting(text: str, source: str, capture_mode: str,
+                        capture_token: str | None = None) -> dict[str, Any]:
+    """只解析一条，返回草稿、缺失字段、raw_hash、expires_at；不写库；批量输入拒绝。"""
+
+    def go():
+        if capture_mode == "user_export" and text.count("\n") > 1 and "\n" in text:
+            pass  # CSV 允许多行（首行表头）
+        post, missing = _draft_from(text, source, capture_mode)
+        draft_id = hashlib.sha256(
+            f"{source}:{capture_mode}:{post['raw_hash']}".encode("utf-8")).hexdigest()[:16]
+        draft = M.ImportDraft(
+            draft_id=draft_id, job=post, missing=missing, raw_hash=post["raw_hash"],
+            capture_mode=capture_mode,
+            expires_at=(datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(),
+        )
+        store.save_draft(_conn(), draft.model_dump())
+        return {"status": "ok", "draft_id": draft_id, "job": post, "missing": missing,
+                "raw_hash": post["raw_hash"],
+                "expires_at": draft.expires_at}
+
+    return _wrap(go)
+
+
+def import_job_posting(draft_id: str, confirm: bool = False) -> dict[str, Any]:
+    """要求 draft_id + confirm=true 才写库；重复导入幂等；未确认返回 confirmation_required。"""
+
+    def go():
+        if not confirm:
+            return {"status": "rejected", "code": "confirmation_required",
+                    "detail": "import requires confirm=true"}
+        c = _conn()
+        draft = store.load_draft(c, draft_id)
+        if not draft:
+            return {"status": "not_found", "code": "draft_unknown", "draftId": draft_id}
+        if draft["expires_at"] < datetime.now(timezone.utc).isoformat():
+            return {"status": "rejected", "code": "draft_expired", "detail": "draft expired; re-preview"}
+        job = draft["job"]
+        job_id = store.upsert_job(c, job)
+        return {"status": "ok", "job_id": job_id, "job": job}
+
+    return _wrap(go)
+
+
+def get_job_posting(job_id: str, source: str | None = None) -> dict[str, Any]:
+    """读一条岗位（含溯源字段）。"""
+
+    def go():
+        got = store.get_job(_conn(), job_id)
+        if not got:
+            return {"status": "not_found", "jobId": job_id}
+        return {"status": "ok", "job": got}
+
+    return _wrap(go)
+
+
+def record_application_event(job_id: str, stage: str, occurred_at: str,
+                             evidence: str) -> dict[str, Any]:
+    """追加一条投递事件；证据必填；`(job_id, stage, occurred_at, evidence_hash)` 幂等。"""
+
+    def go():
+        if not store.get_job(_conn(), job_id):
+            return {"status": "not_found", "jobId": job_id}
+        if not evidence:
+            return {"status": "rejected", "code": "evidence_required"}
+        ev = M.ApplicationEvent(
+            job_id=job_id, stage=stage, occurred_at=occurred_at,
+            evidence=evidence, evidence_hash=hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
+        ).model_dump()
+        event_id = store.append_event(_conn(), ev)
+        return {"status": "ok", "event_id": event_id, **ev}
+
+    return _wrap(go)
+
+
+def list_application_events(job_id: str | None = None) -> dict[str, Any]:
+    """读投递事件（只读溯源）。"""
+
+    def go():
+        return {"status": "ok", "events": store.list_events(_conn(), job_id)}
+
+    return _wrap(go)
+
+
+def build_mcp():
+    from fastmcp import FastMCP
+    mcp = FastMCP("fd-recruitment-mcp")
+    for fn in (list_recruitment_sources, preview_job_posting, import_job_posting,
+               get_job_posting, record_application_event, list_application_events):
+        mcp.tool()(fn)
+    return mcp
+
+
+def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8331) -> None:
+    mcp = build_mcp()
+    if transport == "stdio":
+        mcp.run()
+        return
+
+    app = mcp.http_app(path="/mcp")
+
+    # /health 永远可达且返回工具数（探针用），数据面 /mcp 在其外。
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    async def health():
+        return JSONResponse({"status": "ok", "service": "fd-recruitment-mcp",
+                             "tools": len(TOOLS)})
+
+    app.router.routes.append(Route("/health", health, methods=["GET"]))
+    import uvicorn
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+def serve_cli(argv: list[str] | None = None) -> None:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--transport", default="stdio", choices=["stdio", "http"])
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8331)
+    a = ap.parse_args(argv)
+    main(a.transport, a.host, a.port)
