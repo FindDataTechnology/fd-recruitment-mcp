@@ -63,3 +63,17 @@ def test_source_spec_requires_legal_basis():
     with pytest.raises(ValidationError):
         M.SourceSpec(source="boss", mode="manual_paste", operator="system", status="available",
                      auth="none", legal_basis="")
+
+
+def test_stage_set_matches_spec():
+    # Spec delta § "投递事件只追加、不代投": viewed/applied/screening/interview/offer/rejected/withdrawn
+    spec_stages = {"viewed", "applied", "screening", "interview", "offer", "rejected", "withdrawn"}
+    assert set(M.STAGES) == spec_stages
+    # All 7 accepted
+    for s in spec_stages:
+        ev = M.ApplicationEvent(job_id="j", stage=s, occurred_at="x", evidence="e", evidence_hash="a"*64)
+        assert ev.stage == s
+    # Old wrong values rejected
+    for s in ("discovered", "accepted"):
+        with pytest.raises(ValidationError):
+            M.ApplicationEvent(job_id="j", stage=s, occurred_at="x", evidence="e", evidence_hash="a"*64)

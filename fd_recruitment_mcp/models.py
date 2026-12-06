@@ -34,14 +34,15 @@ MODE_OPERATOR = {
 COMPANY_ANCHORS = ("legal_name", "credit_code", "unresolved")
 
 #: 投递事件阶段七值闭集（只记录用户自己的动作，不做平台写操作）
+# 口径来源: spec delta § "投递事件只追加、不代投" — viewed/applied/screening/interview/offer/rejected/withdrawn
 STAGES = (
-    "discovered",
-    "applied",
     "viewed",
+    "applied",
+    "screening",
     "interview",
     "offer",
-    "accepted",
     "rejected",
+    "withdrawn",
 )
 
 RECRUITMENT_SOURCES = ("boss", "linkedin")
