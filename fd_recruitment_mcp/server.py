@@ -278,8 +278,44 @@ def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8331) ->
             return JSONResponse({"status": "rejected", "code": "internal_error",
                                  "detail": str(e)}, status_code=500)
 
+    async def confirm_application_intent(request: Request):
+        """§2.3 POST /v1/application-intents/{id}/confirm — UI-only（确认页），不注册为 MCP 工具。
+
+        校验 payload 未变、风险已勾选、设备在线；签发 5 分钟一次性确认 token。
+        """
+        intent_id = request.path_params.get("intent_id")
+        if not intent_id:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "intent_id required"}, status_code=400)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "invalid JSON"}, status_code=400)
+        payload_hash = body.get("payload_hash")
+        acknowledge_risk = body.get("acknowledge_risk")
+        if not isinstance(payload_hash, str) or not payload_hash:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "payload_hash required"}, status_code=400)
+        if acknowledge_risk is not True:
+            return JSONResponse({"status": "rejected", "code": "risk_not_acknowledged"},
+                                status_code=400)
+
+        c = _conn()
+        try:
+            result = I.confirm(c, intent_id, payload_hash, ctx=_ctx(),
+                               acknowledge_risk=True)
+            status = result.get("status") == "ok" and 200 or 400
+            return JSONResponse(result, status_code=status)
+        except Exception as e:
+            return JSONResponse({"status": "rejected", "code": "internal_error",
+                                 "detail": str(e)}, status_code=500)
+
     app.router.routes.append(Route("/health", health, methods=["GET"]))
     app.router.routes.append(Route("/v1/bridge/pairing-codes", create_pairing_code, methods=["POST"]))
+    app.router.routes.append(
+        Route("/v1/application-intents/{intent_id}/confirm",
+              confirm_application_intent, methods=["POST"]))
     import uvicorn
     uvicorn.run(app, host=host, port=port, log_level="info")
 
