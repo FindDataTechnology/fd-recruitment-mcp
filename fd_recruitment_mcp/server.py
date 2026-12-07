@@ -168,7 +168,7 @@ def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8331) ->
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
-    async def health():
+    async def health(request):
         return JSONResponse({"status": "ok", "service": "fd-recruitment-mcp",
                              "tools": len(TOOLS)})
 
