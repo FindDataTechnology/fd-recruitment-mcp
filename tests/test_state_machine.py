@@ -34,9 +34,14 @@ def _state(c, iid):
     return c.execute("SELECT state FROM application_intent WHERE id=?", (iid,)).fetchone()[0]
 
 
+def _ph(c, iid):
+    return store.get_intent(c, iid, "u1")["payload_hash"]
+
+
 def test_transition_table_full_path(tmp_path):
     c, iid = _seed(tmp_path)
-    assert intents.confirm(c, iid, ctx=_ctx())["state"] == "queued"
+    assert intents.confirm(c, iid, _ph(c, iid), ctx=_ctx(),
+                           acknowledge_risk=True)["state"] == "queued"
     claimed = intents.claim(c, iid, ctx=_ctx(), lease_id="lease-1")
     assert claimed["state"] == "claimed"
     row = c.execute("SELECT lease_id, lease_expires_at FROM application_intent WHERE id=?",
@@ -54,8 +59,9 @@ def test_illegal_transitions_rejected(tmp_path):
     bad = intents.claim(c, iid, ctx=_ctx())  # awaiting_confirmation -> claimed
     assert bad["status"] == "rejected" and bad["code"] == "invalid_transition"
     assert _state(c, iid) == "awaiting_confirmation"
-    intents.confirm(c, iid, ctx=_ctx())
-    assert intents.confirm(c, iid, ctx=_ctx())["code"] == "invalid_transition"
+    intents.confirm(c, iid, _ph(c, iid), ctx=_ctx(), acknowledge_risk=True)
+    assert intents.confirm(c, iid, _ph(c, iid), ctx=_ctx(),
+                           acknowledge_risk=True)["code"] == "invalid_transition"
     assert intents.finish(c, iid, "succeeded", ctx=_ctx())["code"] == "invalid_transition"
     intents.claim(c, iid, ctx=_ctx(), lease_id="l")
     assert intents.claim(c, iid, ctx=_ctx())["code"] == "invalid_transition"

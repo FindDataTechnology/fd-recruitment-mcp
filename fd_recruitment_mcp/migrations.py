@@ -26,7 +26,8 @@ def _has_column(conn: sqlite3.Connection, name: str, table: str = "application_e
     return any(row[1] == name for row in conn.execute(f"PRAGMA table_info({table})"))
 
 
-INTENT_LEASE_COLUMNS = (("lease_id", "TEXT"), ("lease_expires_at", "TEXT"))
+INTENT_LEASE_COLUMNS = (("lease_id", "TEXT"), ("lease_expires_at", "TEXT"),
+                        ("confirmation_jti", "TEXT"))
 
 
 def up(conn: sqlite3.Connection) -> None:

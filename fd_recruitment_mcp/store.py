@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS application_intent (
     result TEXT,
     lease_id TEXT,
     lease_expires_at TEXT,
+    confirmation_jti TEXT,
     created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
@@ -213,7 +214,7 @@ def load_draft(conn: sqlite3.Connection, draft_id: str) -> dict | None:
 
 INTENT_COLS = ("id", "user_id", "device_id", "source", "job_id", "resume_ref_hash",
                "answers_hash", "payload_hash", "state", "preview", "error_code", "result",
-               "lease_id", "lease_expires_at", "created_at")
+               "lease_id", "lease_expires_at", "confirmation_jti", "created_at")
 
 
 def insert_intent(conn: sqlite3.Connection, intent: dict) -> str:
@@ -286,7 +287,8 @@ def cancel_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
 
 def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
                       from_state: str, to_state: str, *, lease_id: str | None = None,
-                      lease_expires_at: str | None = None, result: str | None = None) -> bool:
+                      lease_expires_at: str | None = None, result: str | None = None,
+                      confirmation_jti: str | None = None) -> bool:
     """守卫式迁移：仅当当前状态仍是 from_state 才落库，返回是否改到。
 
     §2.6 并发安全：BEGIN IMMEDIATE 串行化写事务，配合 UPDATE ... WHERE state=?
@@ -303,6 +305,9 @@ def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
     if result is not None:
         sets.append("result=?")
         args.append(result)
+    if confirmation_jti is not None:
+        sets.append("confirmation_jti=?")
+        args.append(confirmation_jti)
     args += [intent_id, user_id, from_state]
     conn.execute("BEGIN IMMEDIATE")
     try:
