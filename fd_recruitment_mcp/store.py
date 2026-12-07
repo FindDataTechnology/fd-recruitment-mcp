@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS application_intent (
     preview TEXT NOT NULL,
     error_code TEXT,
     result TEXT,
+    lease_id TEXT,
+    lease_expires_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
@@ -206,7 +208,7 @@ def load_draft(conn: sqlite3.Connection, draft_id: str) -> dict | None:
 
 INTENT_COLS = ("id", "user_id", "device_id", "source", "job_id", "resume_ref_hash",
                "answers_hash", "payload_hash", "state", "preview", "error_code", "result",
-               "created_at")
+               "lease_id", "lease_expires_at", "created_at")
 
 
 def insert_intent(conn: sqlite3.Connection, intent: dict) -> str:
@@ -273,6 +275,58 @@ def cancel_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
     )
     conn.commit()
     return cur.rowcount > 0
+
+
+# ---- §2.5 状态机持久化 ----
+
+def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
+                      from_state: str, to_state: str, *, lease_id: str | None = None,
+                      lease_expires_at: str | None = None, result: str | None = None) -> bool:
+    """守卫式迁移：仅当当前状态仍是 from_state 才落库，返回是否改到。"""
+    sets, args = ["state=?"], [to_state]
+    if lease_id is not None:
+        sets.append("lease_id=?")
+        args.append(lease_id)
+    if lease_expires_at is not None:
+        sets.append("lease_expires_at=?")
+        args.append(lease_expires_at)
+    if result is not None:
+        sets.append("result=?")
+        args.append(result)
+    args += [intent_id, user_id, from_state]
+    cur = conn.execute(
+        f"UPDATE application_intent SET {','.join(sets)} "
+        "WHERE id=? AND user_id=? AND state=?", args)
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def renew_lease(conn: sqlite3.Connection, intent_id: str, user_id: str,
+                lease_id: str, expires_at: str) -> bool:
+    """心跳续租：只认同一 lease_id，且未写结果的活动意图。"""
+    cur = conn.execute(
+        "UPDATE application_intent SET lease_expires_at=? "
+        "WHERE id=? AND user_id=? AND lease_id=? "
+        "AND state IN ('claimed','running') AND result IS NULL",
+        (expires_at, intent_id, user_id, lease_id))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def expire_leases(conn: sqlite3.Connection, now: str) -> list[str]:
+    """租约过期且无结果的 claimed/running 回 queued，返回被重排的 id。"""
+    rows = conn.execute(
+        "SELECT id FROM application_intent "
+        "WHERE state IN ('claimed','running') AND lease_expires_at IS NOT NULL "
+        "AND lease_expires_at < ? AND result IS NULL", (now,)).fetchall()
+    ids = [r[0] for r in rows]
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        conn.execute(
+            f"UPDATE application_intent SET state='queued', lease_id=NULL, lease_expires_at=NULL "
+            f"WHERE id IN ({marks})", ids)
+        conn.commit()
+    return ids
 
 
 # ---- §1.2 配对码持久化 ----

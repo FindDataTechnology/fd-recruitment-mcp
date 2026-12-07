@@ -160,3 +160,85 @@ def cancel(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
     if not store.cancel_intent(conn, intent_id, ctx["user_id"], intent["state"]):
         return {"status": "rejected", "code": "too_late_to_cancel"}
     return {"status": "ok", "intent_id": intent_id, "state": "cancelled"}
+
+
+# ---- §2.5 状态机与租约 ----
+
+LEASE_TTL_SEC = 60
+HEARTBEAT_INTERVAL_SEC = 15
+
+#: 合法迁移表（design.md D4）。终态无出边；claimed/running 的 queued 只来自租约过期。
+TRANSITIONS = {
+    "draft": ("awaiting_confirmation", "cancelled"),
+    "awaiting_confirmation": ("queued", "cancelled"),
+    "queued": ("claimed", "cancelled"),
+    "claimed": ("running", "queued"),
+    "running": ("succeeded", "failed", "unknown", "queued"),
+}
+
+TERMINAL_STATES = ("succeeded", "failed", "unknown", "cancelled")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _reject_transition(current: str, target: str) -> dict[str, Any]:
+    return {"status": "rejected", "code": "invalid_transition",
+            "from": current, "to": target}
+
+
+def transition(conn, intent_id: str, target: str, *, ctx: dict[str, Any],
+               from_state: str | None = None, lease_id: str | None = None,
+               result: dict | None = None) -> dict[str, Any]:
+    """守卫式状态迁移；非法迁移返回 invalid_transition，不抛异常。"""
+    intent = store.get_intent(conn, intent_id, ctx["user_id"])
+    if intent is None:
+        return {"status": "not_found", "code": "intent_not_found"}
+    current = intent["state"]
+    if (from_state is not None and current != from_state) or target not in TRANSITIONS.get(current, ()):
+        return _reject_transition(current, target)
+    result_json = json.dumps(result, sort_keys=True, ensure_ascii=False) if result is not None else None
+    if not store.transition_intent(conn, intent_id, ctx["user_id"], current, target,
+                                   lease_id=lease_id, lease_expires_at=(
+                                       (_now() + timedelta(seconds=LEASE_TTL_SEC)).isoformat()
+                                       if lease_id is not None else None),
+                                   result=result_json):
+        return _reject_transition(current, target)
+    return {"status": "ok", "intent_id": intent_id, "state": target}
+
+
+def confirm(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
+    return transition(conn, intent_id, "queued", ctx=ctx, from_state="awaiting_confirmation")
+
+
+def claim(conn, intent_id: str, *, ctx: dict[str, Any],
+          lease_id: str | None = None) -> dict[str, Any]:
+    """queued → claimed，写 60 秒租约；lease_id 缺省自动生成。"""
+    return transition(conn, intent_id, "claimed", ctx=ctx, from_state="queued",
+                      lease_id=lease_id or str(uuid.uuid4()))
+
+
+def start(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
+    return transition(conn, intent_id, "running", ctx=ctx, from_state="claimed")
+
+
+def finish(conn, intent_id: str, outcome: str, *, ctx: dict[str, Any],
+           result: dict | None = None) -> dict[str, Any]:
+    """running → 终态；unknown 也是终态，永不自动回 queued。"""
+    if outcome not in ("succeeded", "failed", "unknown"):
+        return _reject_transition("running", outcome)
+    return transition(conn, intent_id, outcome, ctx=ctx, from_state="running", result=result)
+
+
+def heartbeat(conn, intent_id: str, lease_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
+    """15 秒心跳：续租到 now+60s；租约不属于该执行器则拒绝。"""
+    if not store.renew_lease(conn, intent_id, ctx["user_id"], lease_id,
+                             (_now() + timedelta(seconds=LEASE_TTL_SEC)).isoformat()):
+        return {"status": "rejected", "code": "invalid_transition"}
+    return {"status": "ok", "intent_id": intent_id, "lease_expires_in_sec": LEASE_TTL_SEC}
+
+
+def expire_leases(conn) -> list[str]:
+    """租约过期且 result 为空才回 queued；unknown 等终态不受影响。"""
+    return store.expire_leases(conn, _now().isoformat())

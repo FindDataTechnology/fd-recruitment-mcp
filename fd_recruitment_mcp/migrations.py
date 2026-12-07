@@ -22,11 +22,18 @@ EVENT_INDEX_SQL = (
 )
 
 
-def _has_column(conn: sqlite3.Connection, name: str) -> bool:
-    return any(row[1] == name for row in conn.execute("PRAGMA table_info(application_events)"))
+def _has_column(conn: sqlite3.Connection, name: str, table: str = "application_events") -> bool:
+    return any(row[1] == name for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+INTENT_LEASE_COLUMNS = (("lease_id", "TEXT"), ("lease_expires_at", "TEXT"))
 
 
 def up(conn: sqlite3.Connection) -> None:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='application_intent'").fetchone():
+        for name, decl in INTENT_LEASE_COLUMNS:
+            if not _has_column(conn, name, "application_intent"):
+                conn.execute(f"ALTER TABLE application_intent ADD COLUMN {name} {decl}")
     for name, decl in EVENT_COLUMNS:
         if not _has_column(conn, name):
             conn.execute(f"ALTER TABLE application_events ADD COLUMN {name} {decl}")
