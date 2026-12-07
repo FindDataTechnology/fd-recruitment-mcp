@@ -96,7 +96,7 @@ def test_audit_chain_unknown(tmp_path):
 
     # 并行：记录一条 unknown outcome 的事件（verification_required=true）
     ev = models.ApplicationEvent(
-        job_id="j1", stage="applied", occurred_at=datetime.now(timezone.utc).isoformat(),
+        source="boss", recorded_at="2026-12-07T00:00:00Z", job_id="j1", stage="applied", occurred_at=datetime.now(timezone.utc).isoformat(),
         evidence='{"status":"timeout","raw":"..."}',
         evidence_hash=server.recompute_evidence_hash('{"status":"timeout","raw":"..."}'),
         outcome="unknown", source_tool="boss", source_tool_version="1.0",
@@ -130,7 +130,7 @@ def test_audit_chain_blocked(tmp_path):
     # 事件 outcome=blocked，stage 不是 applied（如 "screening"）
     evidence = '{"reason":"risk_lock","detail":"账号风控"}'
     ev = models.ApplicationEvent(
-        job_id="j1", stage="screening", occurred_at=datetime.now(timezone.utc).isoformat(),
+        source="boss", recorded_at="2026-12-07T00:00:00Z", job_id="j1", stage="screening", occurred_at=datetime.now(timezone.utc).isoformat(),
         evidence=evidence, evidence_hash=server.recompute_evidence_hash(evidence),
         outcome="blocked", source_tool="boss", source_tool_version="1.0",
         executed_at=datetime.now(timezone.utc).isoformat(),

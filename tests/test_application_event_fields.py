@@ -79,8 +79,8 @@ def test_model_outcome_stage_consistency():
     base = dict(job_id="j", stage="applied", occurred_at="t", evidence="e",
                 evidence_hash="h")
     with pytest.raises(Exception):
-        M.ApplicationEvent(**base, outcome="blocked")
+        M.ApplicationEvent(source="boss", recorded_at="2026-12-07T00:00:00Z", **base, outcome="blocked")
     with pytest.raises(Exception):
-        M.ApplicationEvent(**base, outcome="unknown")  # 缺 verification_required
-    ev = M.ApplicationEvent(**base, outcome="unknown", verification_required=True)
+        M.ApplicationEvent(source="boss", recorded_at="2026-12-07T00:00:00Z", **base, outcome="unknown")  # 缺 verification_required
+    ev = M.ApplicationEvent(source="boss", recorded_at="2026-12-07T00:00:00Z", **base, outcome="unknown", verification_required=True)
     assert ev.verification_required is True
