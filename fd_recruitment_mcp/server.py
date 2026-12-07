@@ -241,7 +241,7 @@ def build_mcp():
     return mcp
 
 
-def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8331) -> None:
+def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) -> None:
     mcp = build_mcp()
     if transport == "stdio":
         mcp.run()
@@ -330,6 +330,6 @@ def serve_cli(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--transport", default="stdio", choices=["stdio", "http"])
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8331)
+    ap.add_argument("--port", type=int, default=8000)
     a = ap.parse_args(argv)
     main(a.transport, a.host, a.port)

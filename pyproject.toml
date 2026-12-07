@@ -29,6 +29,7 @@ fd-recruitment-mcp = "fd_recruitment_mcp.catalog:CATALOG"
 
 [project.scripts]
 fd-recruitment-mcp = "fd_recruitment_mcp.cli:main"
+fd-recruitment-mcp-serve = "fd_recruitment_mcp.server:serve_cli"
 
 [tool.setuptools.dynamic]
 version = { attr = "fd_recruitment_mcp.__version__" }

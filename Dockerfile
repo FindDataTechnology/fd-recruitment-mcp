@@ -16,5 +16,5 @@ USER appuser
 VOLUME ["/data"]
 ENV FD_RECRUITMENT_DB=/data/recruitment.db
 
-EXPOSE 8331
-CMD ["fd-recruitment-mcp", "--transport", "http", "--host", "0.0.0.0", "--port", "8331"]
+EXPOSE 8000
+CMD ["fd-recruitment-mcp-serve", "--transport", "http", "--host", "0.0.0.0", "--port", "8000"]
