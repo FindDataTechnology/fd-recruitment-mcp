@@ -124,15 +124,18 @@ def record_application_event(job_id: str, stage: str, occurred_at: str,
     """追加一条投递事件；证据必填；`(job_id, stage, occurred_at, evidence_hash)` 幂等。"""
 
     def go():
-        if not store.get_job(_conn(), job_id):
+        c = _conn()
+        job = store.get_job(c, job_id)
+        if not job:
             return {"status": "not_found", "jobId": job_id}
         if not evidence:
             return {"status": "rejected", "code": "evidence_required"}
         ev = M.ApplicationEvent(
-            job_id=job_id, stage=stage, occurred_at=occurred_at,
+            job_id=job_id, source=job["source"], stage=stage, occurred_at=occurred_at,
+            recorded_at=datetime.now(timezone.utc).isoformat(),
             evidence=evidence, evidence_hash=hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
         ).model_dump()
-        event_id = store.append_event(_conn(), ev)
+        event_id = store.append_event(c, ev)
         return {"status": "ok", "event_id": event_id, **ev}
 
     return _wrap(go)

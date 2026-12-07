@@ -263,7 +263,51 @@ def linkedin_local_mcp(endpoint: str, token_file: str, timeout: float = 2.0) -> 
             payload = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError) as e:
         return {"status": "degraded", "code": "local_tool_unreachable", "detail": str(e)}
-    return {"status": "ok", "tools": payload.get("tools", payload)}
+    tools = payload.get("tools", [])
+    read, blocked = filter_local_tools(tools if isinstance(tools, list) else [])
+    return {"status": "ok", "tools": read, "blocked_tools": blocked,
+            "data": payload.get("data", [])}
+
+
+LINKEDIN_MCP_TOOL = "linkedin-mcp-server"
+
+
+def _linkedin_mcp_job(row: dict[str, Any], source_tool_version: str, captured_at: str) -> dict[str, Any]:
+    """把本地 MCP 的只读岗位行映射为带本地溯源的 JobPosting 载荷。"""
+    company = row.get("company") or row.get("company_name")
+    description = row.get("description") or ""
+    url = row.get("url") or None
+    raw = json.dumps(row, ensure_ascii=False, sort_keys=True)
+    raw_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return _blank(
+        source="linkedin", capture_mode="local_mcp", captured_at=captured_at,
+        job_id=raw_hash, title=row.get("title"), company_display_name=company,
+        company_anchor=resolve_company_anchor(company, description),
+        location=row.get("location") or row.get("city"),
+        salary_text=row.get("salary_text") or row.get("salary"),
+        url=url, source_job_id=_url_job_id(url) or row.get("job_id") or row.get("id"),
+        description=description or None, posted_at=row.get("posted_at"),
+        source_tool=LINKEDIN_MCP_TOOL, source_tool_version=source_tool_version,
+        raw_hash=raw_hash,
+    )
+
+
+def linkedin_local_mcp_jobs(endpoint: str, token_file: str, source_tool_version: str,
+                            timeout: float = 2.0) -> dict[str, Any]:
+    """只经一次 GET 取用户自跑 MCP 的只读结果；写工具被过滤且不调用。"""
+    if not source_tool_version:
+        return {"status": "rejected", "code": "invalid_payload",
+                "detail": "missing source_tool_version"}
+    res = linkedin_local_mcp(endpoint, token_file, timeout=timeout)
+    if res["status"] != "ok":
+        return res
+    if res["blocked_tools"]:
+        return {"status": "degraded", "code": "write_tools_blocked",
+                "detail": f"filtered write tools: {', '.join(res['blocked_tools'])}"}
+    captured_at = datetime.now(timezone.utc).isoformat()
+    return {"status": "ok", "tools": res["tools"],
+            "jobs": [_linkedin_mcp_job(row, source_tool_version, captured_at)
+                     for row in res["data"]]}
 
 
 def import_boss_cli_envelope(json_text: str) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:

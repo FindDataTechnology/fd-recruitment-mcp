@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS application_events (
     occurred_at TEXT NOT NULL,
     evidence TEXT NOT NULL,
     evidence_hash TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    recorded_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     UNIQUE (job_id, stage, occurred_at, evidence_hash),
     FOREIGN KEY (job_id) REFERENCES job_postings(job_id) ON DELETE CASCADE
@@ -51,6 +53,11 @@ def connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    # 已有库的表是加列前的旧形状，SQLite 的 CREATE TABLE IF NOT EXISTS 不会补列。
+    present = {row[1] for row in conn.execute("PRAGMA table_info(application_events)")}
+    for col in ("source", "recorded_at"):
+        if col not in present:
+            conn.execute(f"ALTER TABLE application_events ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
 
@@ -105,10 +112,11 @@ def append_event(conn: sqlite3.Connection, event: dict) -> str:
         return row[0]
     event_id = event.get("event_id") or f"{event['job_id']}:{event['stage']}:{event['occurred_at']}"
     conn.execute(
-        "INSERT INTO application_events (event_id, job_id, stage, occurred_at, evidence, evidence_hash, created_at) "
-        "VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO application_events (event_id, job_id, stage, occurred_at, evidence, evidence_hash, source, recorded_at, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
         (event_id, event["job_id"], event["stage"], event["occurred_at"],
-         event["evidence"], event["evidence_hash"], event.get("created_at", "")),
+         event["evidence"], event["evidence_hash"], event.get("source", ""),
+         event.get("recorded_at") or event.get("created_at", ""), event.get("created_at", "")),
     )
     conn.commit()
     return event_id
@@ -118,12 +126,14 @@ def list_events(conn: sqlite3.Connection, job_id: str | None = None) -> list[dic
     if job_id:
         rows = conn.execute(
             "SELECT data FROM (SELECT json_object('event_id', event_id, 'job_id', job_id, 'stage', stage, "
-            "'occurred_at', occurred_at, 'evidence', evidence, 'evidence_hash', evidence_hash) AS data "
+            "'occurred_at', occurred_at, 'recorded_at', recorded_at, 'source', source, "
+            "'evidence', evidence, 'evidence_hash', evidence_hash) AS data "
             "FROM application_events WHERE job_id=? ORDER BY occurred_at)", (job_id,)).fetchall()
     else:
         rows = conn.execute(
             "SELECT json_object('event_id', event_id, 'job_id', job_id, 'stage', stage, "
-            "'occurred_at', occurred_at, 'evidence', evidence, 'evidence_hash', evidence_hash) AS data "
+            "'occurred_at', occurred_at, 'recorded_at', recorded_at, 'source', source, "
+            "'evidence', evidence, 'evidence_hash', evidence_hash) AS data "
             "FROM application_events ORDER BY occurred_at").fetchall()
     return [json.loads(r[0]) for r in rows]
 

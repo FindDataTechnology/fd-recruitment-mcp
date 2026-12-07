@@ -136,13 +136,22 @@ class JobPosting(BaseModel):
 
 
 class ApplicationEvent(BaseModel):
-    """一条投递事件（只追加，不代投）。证据必填，幂等键唯一。"""
+    """一条投递事件（只追加，不代投）。证据与溯源必填，幂等键唯一。"""
 
     job_id: str
+    source: str
     stage: str
     occurred_at: str = Field(min_length=1)
+    recorded_at: str = Field(min_length=1)
     evidence: str = Field(min_length=1)
     evidence_hash: str = Field(min_length=1)
+
+    @field_validator("source")
+    @classmethod
+    def _source_in_closed(cls, v: str) -> str:
+        if v not in RECRUITMENT_SOURCES:
+            raise ValueError(f"source must be one of {RECRUITMENT_SOURCES}")
+        return v
 
     @field_validator("stage")
     @classmethod
