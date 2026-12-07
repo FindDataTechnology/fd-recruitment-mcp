@@ -13,6 +13,7 @@ from typing import Any
 
 from . import models as M
 from . import sources as S
+from . import intents as I
 from . import store
 
 TOOLS = [
@@ -22,6 +23,7 @@ TOOLS = [
     "get_job_posting",
     "record_application_event",
     "list_application_events",
+    "create_application_intent",
 ]
 
 
@@ -147,11 +149,32 @@ def list_application_events(job_id: str | None = None) -> dict[str, Any]:
     return _wrap(go)
 
 
+def create_application_intent(job_id: str, resume_ref: str,
+                              answers: dict | None = None) -> dict[str, Any]:
+    """创建投递意图（§2.2）。设备/开关等上下文来自服务端环境，不由模型注入。"""
+
+    def go():
+        ctx = {
+            "user_id": os.environ.get("FD_RECRUITMENT_USER_ID", "local"),
+            "device_id": os.environ.get("FD_RECRUITMENT_DEVICE_ID") or None,
+            "device_online": os.environ.get("FD_RECRUITMENT_DEVICE_ONLINE", "0") == "1",
+            "write_enabled": os.environ.get("FD_RECRUITMENT_WRITE_ENABLED", "0") == "1",
+            "sources_enabled": [
+                s for s in I.WRITE_SOURCES
+                if os.environ.get(f"FD_RECRUITMENT_WRITE_{s.upper()}", "0") == "1"
+            ],
+        }
+        return I.create(_conn(), job_id, resume_ref, answers, ctx=ctx)
+
+    return _wrap(go)
+
+
 def build_mcp():
     from fastmcp import FastMCP
     mcp = FastMCP("fd-recruitment-mcp")
     for fn in (list_recruitment_sources, preview_job_posting, import_job_posting,
-               get_job_posting, record_application_event, list_application_events):
+               get_job_posting, record_application_event, list_application_events,
+               create_application_intent):
         mcp.tool()(fn)
     return mcp
 

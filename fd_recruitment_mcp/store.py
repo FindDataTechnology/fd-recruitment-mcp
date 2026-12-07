@@ -44,6 +44,24 @@ CREATE TABLE IF NOT EXISTS import_drafts (
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+-- §2.2 投递意图（SQLite 开发镜像；列语义对齐 001_application_intent.sql）
+CREATE TABLE IF NOT EXISTS application_intent (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    device_id TEXT,
+    source TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    resume_ref_hash TEXT NOT NULL,
+    answers_hash TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'awaiting_confirmation',
+    preview TEXT NOT NULL,
+    error_code TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
+    ON application_intent (user_id, source, job_id, resume_ref_hash)
+    WHERE state NOT IN ('succeeded', 'failed', 'unknown', 'cancelled');
 """
 
 
@@ -153,3 +171,42 @@ def load_draft(conn: sqlite3.Connection, draft_id: str) -> dict | None:
         "created_at": row[4],
         "expires_at": row[5],
     }
+
+
+# ---- §2.2 投递意图持久化 ----
+
+INTENT_COLS = ("id", "user_id", "device_id", "source", "job_id", "resume_ref_hash",
+               "answers_hash", "payload_hash", "state", "preview", "error_code", "created_at")
+
+
+def insert_intent(conn: sqlite3.Connection, intent: dict) -> str:
+    cols = ",".join(INTENT_COLS)
+    marks = ",".join("?" for _ in INTENT_COLS)
+    conn.execute(
+        f"INSERT INTO application_intent ({cols}) VALUES ({marks})",
+        tuple(intent.get(c) for c in INTENT_COLS),
+    )
+    conn.commit()
+    return intent["id"]
+
+
+def find_active_intent(conn: sqlite3.Connection, user_id: str, source: str,
+                       job_id: str, resume_ref_hash: str) -> dict | None:
+    row = conn.execute(
+        "SELECT " + ",".join(INTENT_COLS) + " FROM application_intent "
+        "WHERE user_id=? AND source=? AND job_id=? AND resume_ref_hash=? "
+        "AND state NOT IN ('succeeded','failed','unknown','cancelled') "
+        "ORDER BY created_at LIMIT 1",
+        (user_id, source, job_id, resume_ref_hash),
+    ).fetchone()
+    return dict(zip(INTENT_COLS, row)) if row else None
+
+
+def count_intents(conn: sqlite3.Connection, user_id: str, since: str,
+                  source: str | None = None) -> int:
+    sql = "SELECT COUNT(*) FROM application_intent WHERE user_id=? AND created_at>=?"
+    args: list[Any] = [user_id, since]
+    if source is not None:
+        sql += " AND source=?"
+        args.append(source)
+    return conn.execute(sql, args).fetchone()[0]

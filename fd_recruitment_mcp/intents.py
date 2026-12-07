@@ -1,0 +1,117 @@
+"""投递意图创建（§2.2）。纯函数：校验经 ctx 注入，不碰网络与环境。
+
+校验顺序对齐 design.md D4：岗位 → 来源写能力 → 设备 → write_enabled → 限流。
+返回 status=rejected + code 表示拒绝；不抛异常，便于 MCP 薄壳透传。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from . import store
+
+# 只有这两个来源有本机写工具（design.md D6/D7）；其余来源不支持写。
+WRITE_SOURCES = ("boss", "linkedin")
+
+
+def _hash(value: Any) -> str:
+    raw = value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _rejected(code: str, detail: str | None = None) -> dict[str, Any]:
+    result: dict[str, Any] = {"status": "rejected", "code": code}
+    if detail:
+        result["detail"] = detail
+    return result
+
+
+def create(conn, job_id: str, resume_ref: str, answers: dict | None = None,
+           *, ctx: dict[str, Any]) -> dict[str, Any]:
+    """创建一条 awaiting_confirmation 意图，返回 intent_id/preview/payload_hash。
+
+    ctx 必填键：user_id / device_id / device_online / write_enabled / sources_enabled。
+    device_id 为 None 表示未配对；sources_enabled 是该用户已开启写的来源集合。
+    """
+    job = store.get_job(conn, job_id)
+    if job is None:
+        return _rejected("invalid_job_id")
+
+    source = job["source"]
+    if source not in WRITE_SOURCES:
+        return _rejected("external_apply_not_supported")
+
+    if not ctx.get("device_id"):
+        return _rejected("bridge_offline", "device_not_paired")
+    if not ctx.get("device_online"):
+        return _rejected("bridge_offline")
+
+    if not ctx.get("write_enabled"):
+        return _rejected("write_disabled")
+    if source not in (ctx.get("sources_enabled") or ()):
+        return _rejected("write_disabled")
+
+    now = datetime.now(timezone.utc)
+    resume_ref_hash = _hash(resume_ref)
+    answers_hash = _hash(answers or {})
+    payload = {
+        "job_id": job_id,
+        "source": source,
+        "resume_ref_hash": resume_ref_hash,
+        "answers_hash": answers_hash,
+    }
+    payload_hash = _hash(payload)
+
+    # 幂等优先于限流：同一岗位+简历重复创建返回既有意图，不消耗配额。
+    existing = store.find_active_intent(conn, ctx["user_id"], source, job_id, resume_ref_hash)
+    if existing:
+        return {
+            "status": "ok",
+            "intent_id": existing["id"],
+            "preview": json.loads(existing["preview"]),
+            "payload_hash": existing["payload_hash"],
+            "state": "awaiting_confirmation",
+        }
+
+    if store.count_intents(conn, ctx["user_id"],
+                           (now - timedelta(seconds=60)).isoformat(), source) >= 1:
+        return _rejected("rate_limited")
+    if store.count_intents(conn, ctx["user_id"],
+                           (now - timedelta(days=1)).isoformat()) >= 20:
+        return _rejected("daily_limit_reached")
+
+    preview = {
+        "job_id": job_id,
+        "title": job.get("title"),
+        "company_display_name": job.get("company_display_name"),
+        "source": source,
+        "resume_ref": resume_ref,
+        "answers_hash": answers_hash,
+        # 只给字段名，不回传答案原文（答案只存在确认页一次性请求与执行器内存）。
+        "answers_fields": sorted((answers or {}).keys()),
+    }
+    intent = {
+        "id": str(uuid.uuid4()),
+        "user_id": ctx["user_id"],
+        "device_id": ctx["device_id"],
+        "source": source,
+        "job_id": job_id,
+        "resume_ref_hash": resume_ref_hash,
+        "answers_hash": answers_hash,
+        "payload_hash": payload_hash,
+        "state": "awaiting_confirmation",
+        "preview": json.dumps(preview, sort_keys=True, ensure_ascii=False),
+        "error_code": None,
+        "created_at": now.isoformat(),
+    }
+    store.insert_intent(conn, intent)
+    return {
+        "status": "ok",
+        "intent_id": intent["id"],
+        "preview": preview,
+        "payload_hash": payload_hash,
+        "state": "awaiting_confirmation",
+    }
