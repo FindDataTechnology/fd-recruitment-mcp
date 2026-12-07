@@ -77,6 +77,28 @@ def test_rate_limited_60s(tmp_path):
     assert got["code"] == "rate_limited"
 
 
+def test_daily_limit_20(tmp_path):
+    # 云侧限流：每用户每天 20 次。直接插入 20 条（created_at 设为 120 秒前，绕过 60s 窗口），
+    # 第 21 个新岗位应被每日限额拒绝。
+    import json
+    from datetime import datetime, timedelta, timezone
+    c = _with_job(tmp_path)
+    old = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+    for i in range(20):
+        store.upsert_job(c, _job(f"j{i}"))
+        intent = {
+            "id": f"intent-{i}", "user_id": "u1", "device_id": "d1",
+            "source": "boss", "job_id": f"j{i}", "resume_ref_hash": f"hash-{i}",
+            "answers_hash": "a", "payload_hash": "p", "state": "awaiting_confirmation",
+            "preview": json.dumps({"job_id": f"j{i}"}), "error_code": None, "result": None,
+            "created_at": old,
+        }
+        store.insert_intent(c, intent)
+    store.upsert_job(c, _job("j20"))
+    got = intents.create(c, "j20", "r", ctx=_ctx())
+    assert got["code"] == "daily_limit_reached"
+
+
 def test_idempotent_same_job(tmp_path):
     c = _with_job(tmp_path)
     a = intents.create(c, "j1", "r", ctx=_ctx())
