@@ -118,3 +118,68 @@ def test_unknown_never_requeued(tmp_path):
     c.commit()
     assert intents.expire_leases(c) == []
     assert _state(c, iid) == "unknown"
+
+
+# ---- §2.6 并发与单设备约束（ported from lane-hf，confirm 用 payload_hash API）----
+
+def _seed_queued(tmp_path, tag="q"):
+    """种子一个 queued 意图，返回 (conn, intent_id)。"""
+    c = store.connect(str(tmp_path / f"{tag}.db"))
+    store.upsert_job(c, {"job_id": "j1", "source": "boss", "source_job_id": None,
+                         "raw_hash": "abc-j1", "title": "Engineer",
+                         "company_display_name": "ACME", "created_at": "2026-12-06T00:00:00Z"})
+    iid = intents.create(c, "j1", "resume", ctx=_ctx())["intent_id"]
+    intents.confirm(c, iid, _ph(c, iid), ctx=_ctx(), acknowledge_risk=True)
+    return c, iid
+
+
+def test_same_device_single_active(tmp_path):
+    """同一设备只允许一个 claimed/running 意图。"""
+    c, iid1 = _seed_queued(tmp_path)
+    assert intents.claim(c, iid1, ctx=_ctx())["state"] == "claimed"
+    store.upsert_job(c, {"job_id": "j2", "source": "boss", "source_job_id": None,
+                         "raw_hash": "abc-j2", "title": "Other",
+                         "company_display_name": "ACME", "created_at": "2026-12-06T00:00:00Z"})
+    # 直插 queued 绕过限流
+    import json, uuid
+    iid2 = str(uuid.uuid4())
+    c.execute(
+        "INSERT INTO application_intent (id, user_id, device_id, source, job_id, "
+        "resume_ref_hash, answers_hash, payload_hash, state, preview, result, created_at) "
+        "VALUES (?, 'u1', 'd1', 'boss', 'j2', 'h2', 'a2', 'p2', 'queued', ?, NULL, ?)",
+        (iid2, json.dumps({"job_id": "j2"}), "2026-12-07T00:00:00Z"))
+    c.commit()
+    got = intents.claim(c, iid2, ctx=_ctx())
+    assert got["status"] == "rejected"
+    assert _state(c, iid1) == "claimed"
+
+
+def test_concurrent_claims_only_one_succeeds(tmp_path):
+    """10 并发 claim 只有一个成功（BEGIN IMMEDIATE 序列化 + 守卫更新）。"""
+    import threading
+    db = str(tmp_path / "conc.db")
+    c = store.connect(db)
+    store.upsert_job(c, {"job_id": "j1", "source": "boss", "source_job_id": None,
+                         "raw_hash": "abc-j1", "title": "Engineer",
+                         "company_display_name": "ACME", "created_at": "2026-12-06T00:00:00Z"})
+    iid = intents.create(c, "j1", "resume", ctx=_ctx())["intent_id"]
+    intents.confirm(c, iid, _ph(c, iid), ctx=_ctx(), acknowledge_risk=True)
+    c.close()
+
+    results = []
+    barrier = threading.Barrier(10)
+
+    def _claim():
+        c2 = store.connect(db)
+        barrier.wait()
+        r = intents.claim(c2, iid, ctx=_ctx())
+        results.append(r)
+        c2.close()
+
+    threads = [threading.Thread(target=_claim) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    ops = [r for r in results if r.get("status") == "ok"]
+    assert len(ops) == 1, f"expected 1 ok, got {len(ops)}: {results}"
