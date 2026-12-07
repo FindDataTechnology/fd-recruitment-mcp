@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -230,6 +231,30 @@ def _ctx() -> dict[str, Any]:
     }
 
 
+def verify_device_token(token: str, device_id: str | None = None) -> dict[str, Any] | None:
+    """桥设备鉴权：Bearer token 只以 sha256(token+pepper) 比对，绝不落明文。
+
+    shortcut: 设备注册表由 §1.3 的 pair 端点落库；本端点从环境读已注册设备的
+    hash（FD_RECRUITMENT_DEVICE_TOKEN_HASH / _PEPPER / _DEVICE_ID），未配则拒绝。
+    """
+    pepper = os.environ.get("FD_RECRUITMENT_DEVICE_TOKEN_PEPPER", "")
+    expected = os.environ.get("FD_RECRUITMENT_DEVICE_TOKEN_HASH", "")
+    if not token or not expected:
+        return None
+    digest = hashlib.sha256((token + pepper).encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(digest, expected):
+        return None
+    known_id = os.environ.get("FD_RECRUITMENT_DEVICE_ID", "")
+    if device_id and known_id and device_id != known_id:
+        return None
+    return {"device_id": known_id, "user_id": os.environ.get("FD_RECRUITMENT_USER_ID", "local")}
+
+
+def _bridge_conn():
+    """§2.6 桥领取：配 DSN 走 PG，否则 SQLite。"""
+    return store.bridge_connect()
+
+
 def build_mcp():
     from fastmcp import FastMCP
     mcp = FastMCP("fd-recruitment-mcp")
@@ -316,8 +341,42 @@ def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8331) ->
             return JSONResponse({"status": "rejected", "code": "internal_error",
                                  "detail": str(e)}, status_code=500)
 
+    async def claim_intent(request: Request):
+        """§2.6 POST /v1/bridge/intents/claim — 设备 token 鉴权后领取一条 queued。
+
+        200 带意图信封；204 无活；401 device_revoked；409 write_disabled。
+        """
+        auth = request.headers.get("authorization", "")
+        token = auth[7:] if auth.lower().startswith("bearer ") else ""
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        device_id = body.get("device_id") or request.headers.get("x-device-id")
+        device = verify_device_token(token, device_id)
+        if device is None:
+            return JSONResponse({"status": "rejected", "code": "device_revoked"},
+                                status_code=401)
+        if os.environ.get("FD_RECRUITMENT_WRITE_ENABLED", "0") != "1":
+            return JSONResponse({"status": "rejected", "code": "write_disabled"},
+                                status_code=409)
+        try:
+            result = I.claim_next(_bridge_conn(), ctx=device)
+        except Exception as e:
+            return JSONResponse({"status": "rejected", "code": "internal_error",
+                                 "detail": str(e)}, status_code=500)
+        if result.get("status") == "empty":
+            from starlette.responses import Response
+            return Response(status_code=204)
+        status = 200 if result.get("status") == "ok" else 400
+        return JSONResponse(result, status_code=status)
+
     app.router.routes.append(Route("/health", health, methods=["GET"]))
     app.router.routes.append(Route("/v1/bridge/pairing-codes", create_pairing_code, methods=["POST"]))
+    app.router.routes.append(
+        Route("/v1/bridge/intents/claim", claim_intent, methods=["POST"]))
     app.router.routes.append(
         Route("/v1/application-intents/{intent_id}/confirm",
               confirm_application_intent, methods=["POST"]))

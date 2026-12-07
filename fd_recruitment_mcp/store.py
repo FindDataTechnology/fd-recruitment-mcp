@@ -395,6 +395,107 @@ def expire_leases(conn: sqlite3.Connection, now: str) -> list[str]:
     return ids
 
 
+# ---- §2.6 队列领取：PG SKIP LOCKED / SQLite BEGIN IMMEDIATE ----
+
+#: PG 生产领取语句：行锁跳过已被别的执行器锁住的候选，设备忙碌时整条查询为空。
+PG_CLAIM_SQL = """
+SELECT id, user_id, device_id, source, job_id, resume_ref_hash, answers_hash,
+       payload_hash, confirmation_jti, created_at
+FROM application_intent
+WHERE state = 'queued' AND (device_id = %s OR device_id IS NULL)
+  AND NOT EXISTS (
+      SELECT 1 FROM application_intent b
+      WHERE b.device_id = %s AND b.state IN ('claimed', 'running')
+  )
+ORDER BY created_at, id
+LIMIT 1
+FOR UPDATE SKIP LOCKED
+"""
+
+PG_CLAIM_UPDATE_SQL = (
+    "UPDATE application_intent SET state='claimed', device_id=%s, lease_id=%s, "
+    "lease_expires_at=%s WHERE id=%s AND state='queued'"
+)
+
+PG_CLAIM_COLS = ("id", "user_id", "device_id", "source", "job_id", "resume_ref_hash",
+                 "answers_hash", "payload_hash", "confirmation_jti", "created_at")
+
+
+def is_pg(conn) -> bool:
+    """True 表示连接来自 psycopg（生产 PG），否则按 SQLite 回退处理。"""
+    return type(conn).__module__.startswith("psycopg")
+
+
+def connect_pg(dsn: str) -> Any:
+    import psycopg  # 仅生产 PG 路径需要；缺省不装也能跑 SQLite 与全部单测
+    return psycopg.connect(dsn)
+
+
+def bridge_connect() -> Any:
+    """桥端点按环境选库：配了 FD_RECRUITMENT_PG_DSN 走 PG，否则 SQLite。"""
+    import os
+    dsn = os.environ.get("FD_RECRUITMENT_PG_DSN")
+    if dsn:
+        return connect_pg(dsn)
+    return connect(os.environ.get("FD_RECRUITMENT_DB", "recruitment.db"))
+
+
+def claim_next_pg(conn: Any, device_id: str, lease_id: str,
+                  lease_expires_at: str) -> dict | None:
+    """PG 领取一条 queued 意图；同事务内加锁、守卫更新、写租约。"""
+    with conn.cursor() as cur:
+        cur.execute(PG_CLAIM_SQL, (device_id, device_id))
+        row = cur.fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        intent = dict(zip(PG_CLAIM_COLS, row))
+        cur.execute(PG_CLAIM_UPDATE_SQL, (device_id, lease_id, lease_expires_at, intent["id"]))
+        if cur.rowcount == 0:
+            conn.rollback()
+            return None
+        conn.commit()
+        intent.update(state="claimed", lease_id=lease_id,
+                      lease_expires_at=lease_expires_at)
+        return intent
+
+
+def claim_next_sqlite(conn: sqlite3.Connection, device_id: str, lease_id: str,
+                      lease_expires_at: str) -> dict | None:
+    """SQLite 回退：BEGIN IMMEDIATE 串行化领取，语义对齐 PG 的 SKIP LOCKED。"""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        busy = conn.execute(
+            "SELECT 1 FROM application_intent WHERE device_id=? "
+            "AND state IN ('claimed','running') LIMIT 1", (device_id,)).fetchone()
+        if busy:
+            conn.rollback()
+            return None
+        row = conn.execute(
+            "SELECT " + ",".join(INTENT_COLS) + " FROM application_intent "
+            "WHERE state='queued' AND (device_id=? OR device_id IS NULL) "
+            "ORDER BY created_at, id LIMIT 1", (device_id,)).fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        intent = dict(zip(INTENT_COLS, row))
+        cur = conn.execute(
+            "UPDATE application_intent SET state='claimed', device_id=?, lease_id=?, "
+            "lease_expires_at=? WHERE id=? AND state='queued'",
+            (device_id, lease_id, lease_expires_at, intent["id"]))
+        if cur.rowcount == 0:
+            conn.rollback()
+            return None
+        append_intent_audit(conn, intent["id"], "queued", "claimed")
+        conn.commit()
+        intent.update(state="claimed", lease_id=lease_id,
+                      lease_expires_at=lease_expires_at)
+        return intent
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return None
+
+
 # ---- §1.2 配对码持久化 ----
 
 import random
