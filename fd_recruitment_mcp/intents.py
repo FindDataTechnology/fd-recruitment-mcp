@@ -115,3 +115,48 @@ def create(conn, job_id: str, resume_ref: str, answers: dict | None = None,
         "payload_hash": payload_hash,
         "state": "awaiting_confirmation",
     }
+
+
+# ---- §2.4 读取与取消 ----
+
+#: 只有这三种状态可取消；claimed/running 与终态一律 too_late_to_cancel（design.md D4）。
+CANCELLABLE_STATES = ("draft", "awaiting_confirmation", "queued")
+
+
+def _view(intent: dict) -> dict[str, Any]:
+    """意图的对外读视图：解析 preview/result JSON，去掉内部哈希列。"""
+    return {
+        "intent_id": intent["id"],
+        "state": intent["state"],
+        "source": intent["source"],
+        "job_id": intent["job_id"],
+        "preview": json.loads(intent["preview"]),
+        "payload_hash": intent["payload_hash"],
+        "error_code": intent.get("error_code"),
+        "result": json.loads(intent["result"]) if intent.get("result") else None,
+        "created_at": intent["created_at"],
+    }
+
+
+def get(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
+    intent = store.get_intent(conn, intent_id, ctx["user_id"])
+    if intent is None:
+        return {"status": "not_found", "code": "intent_not_found"}
+    return {"status": "ok", "intent": _view(intent)}
+
+
+def list_for_user(conn, *, ctx: dict[str, Any], state: str | None = None) -> dict[str, Any]:
+    intents = store.list_intents(conn, ctx["user_id"], state)
+    return {"status": "ok", "count": len(intents), "intents": [_view(i) for i in intents]}
+
+
+def cancel(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
+    intent = store.get_intent(conn, intent_id, ctx["user_id"])
+    if intent is None:
+        return {"status": "not_found", "code": "intent_not_found"}
+    if intent["state"] not in CANCELLABLE_STATES:
+        return {"status": "rejected", "code": "too_late_to_cancel", "state": intent["state"]}
+    # 守卫式改状态：读到的状态在并发下已变则取消失败，同样回 too_late_to_cancel。
+    if not store.cancel_intent(conn, intent_id, ctx["user_id"], intent["state"]):
+        return {"status": "rejected", "code": "too_late_to_cancel"}
+    return {"status": "ok", "intent_id": intent_id, "state": "cancelled"}

@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS application_intent (
     state TEXT NOT NULL DEFAULT 'awaiting_confirmation',
     preview TEXT NOT NULL,
     error_code TEXT,
+    result TEXT,
     created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
@@ -176,7 +177,8 @@ def load_draft(conn: sqlite3.Connection, draft_id: str) -> dict | None:
 # ---- §2.2 投递意图持久化 ----
 
 INTENT_COLS = ("id", "user_id", "device_id", "source", "job_id", "resume_ref_hash",
-               "answers_hash", "payload_hash", "state", "preview", "error_code", "created_at")
+               "answers_hash", "payload_hash", "state", "preview", "error_code", "result",
+               "created_at")
 
 
 def insert_intent(conn: sqlite3.Connection, intent: dict) -> str:
@@ -210,3 +212,36 @@ def count_intents(conn: sqlite3.Connection, user_id: str, since: str,
         sql += " AND source=?"
         args.append(source)
     return conn.execute(sql, args).fetchone()[0]
+
+
+# ---- §2.4 读取与取消 ----
+
+def get_intent(conn: sqlite3.Connection, intent_id: str, user_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT " + ",".join(INTENT_COLS) + " FROM application_intent WHERE id=? AND user_id=?",
+        (intent_id, user_id),
+    ).fetchone()
+    return dict(zip(INTENT_COLS, row)) if row else None
+
+
+def list_intents(conn: sqlite3.Connection, user_id: str,
+                 state: str | None = None) -> list[dict]:
+    sql = "SELECT " + ",".join(INTENT_COLS) + " FROM application_intent WHERE user_id=?"
+    args: list[Any] = [user_id]
+    if state is not None:
+        sql += " AND state=?"
+        args.append(state)
+    sql += " ORDER BY created_at DESC"
+    return [dict(zip(INTENT_COLS, r)) for r in conn.execute(sql, args).fetchall()]
+
+
+def cancel_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
+                  from_state: str) -> bool:
+    """守卫式取消：只有当前状态仍是 from_state 时才置 cancelled，返回是否改到。"""
+    cur = conn.execute(
+        "UPDATE application_intent SET state='cancelled' "
+        "WHERE id=? AND user_id=? AND state=?",
+        (intent_id, user_id, from_state),
+    )
+    conn.commit()
+    return cur.rowcount > 0
