@@ -21,7 +21,7 @@ dependencies = [
 [project.optional-dependencies]
 # MCP 服务面（server.py 只在 build_mcp() 里 import fastmcp）
 mcp = ["fastmcp>=4.2.4,<5", "uvicorn>=0.29"]
-dev = ["pytest"]
+dev = ["pytest", "httpx"]
 
 # DatasourceCatalog 自动发现的注册面（fd-open-data-protocol）
 [project.entry-points."fd_open_data_mcp.datasources"]
