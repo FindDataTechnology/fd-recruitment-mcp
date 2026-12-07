@@ -127,6 +127,11 @@ def get_job_posting(job_id: str, source: str | None = None) -> dict[str, Any]:
     return _wrap(go)
 
 
+def recompute_evidence_hash(evidence: str) -> str:
+    """§6.5 审计：证据哈希可复算（与落库 evidence_hash 同一规范 sha256）。"""
+    return hashlib.sha256(evidence.encode("utf-8")).hexdigest()
+
+
 def record_application_event(job_id: str, stage: str, occurred_at: str,
                              evidence: str, *, outcome: str = "submitted",
                              source_tool: str = "", source_tool_version: str = "",
@@ -142,7 +147,7 @@ def record_application_event(job_id: str, stage: str, occurred_at: str,
         try:
             ev = M.ApplicationEvent(
                 job_id=job_id, stage=stage, occurred_at=occurred_at,
-                evidence=evidence, evidence_hash=hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
+                evidence=evidence, evidence_hash=recompute_evidence_hash(evidence),
                 outcome=outcome, source_tool=source_tool,
                 source_tool_version=source_tool_version, executed_at=executed_at,
                 verification_required=verification_required,

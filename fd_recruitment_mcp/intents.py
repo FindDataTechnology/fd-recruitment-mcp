@@ -202,11 +202,13 @@ def transition(conn, intent_id: str, target: str, *, ctx: dict[str, Any],
     if (from_state is not None and current != from_state) or target not in TRANSITIONS.get(current, ()):
         return _reject_transition(current, target)
     result_json = json.dumps(result, sort_keys=True, ensure_ascii=False) if result is not None else None
+    error_code = result.get("error_code") if isinstance(result, dict) else None
     if not store.transition_intent(conn, intent_id, ctx["user_id"], current, target,
                                    lease_id=lease_id, lease_expires_at=(
                                        (_now() + timedelta(seconds=LEASE_TTL_SEC)).isoformat()
                                        if lease_id is not None else None),
-                                   result=result_json, confirmation_jti=confirmation_jti):
+                                   result=result_json, confirmation_jti=confirmation_jti,
+                                   error_code=error_code):
         return _reject_transition(current, target)
     return {"status": "ok", "intent_id": intent_id, "state": target}
 

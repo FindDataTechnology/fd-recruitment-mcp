@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from . import migrations
@@ -87,6 +88,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
 CREATE UNIQUE INDEX IF NOT EXISTS application_intent_device_active
     ON application_intent (device_id)
     WHERE state IN ('claimed', 'running');
+-- §6.5 意图状态迁移留痕（审计时间线）
+CREATE TABLE IF NOT EXISTS intent_audit (
+    audit_id TEXT PRIMARY KEY,
+    intent_id TEXT NOT NULL,
+    from_state TEXT,
+    to_state TEXT NOT NULL,
+    error_code TEXT,
+    occurred_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS intent_audit_intent ON intent_audit (intent_id, occurred_at);
 """
 
 
@@ -225,7 +236,35 @@ def insert_intent(conn: sqlite3.Connection, intent: dict) -> str:
         tuple(intent.get(c) for c in INTENT_COLS),
     )
     conn.commit()
+    append_intent_audit(conn, intent["id"], None, intent["state"],
+                        error_code=intent.get("error_code"),
+                        occurred_at=intent.get("created_at", ""))
     return intent["id"]
+
+
+def append_intent_audit(conn: sqlite3.Connection, intent_id: str,
+                        from_state: str | None, to_state: str, *,
+                        error_code: str | None = None,
+                        occurred_at: str = "") -> None:
+    """§6.5 审计：追加一条状态迁移留痕（audit_id 幂等，重复迁移不重复记）。"""
+    audit_id = f"{intent_id}:{occurred_at or 'now'}:{to_state}"
+    conn.execute(
+        "INSERT OR IGNORE INTO intent_audit "
+        "(audit_id, intent_id, from_state, to_state, error_code, occurred_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (audit_id, intent_id, from_state, to_state, error_code,
+         occurred_at or datetime.now(timezone.utc).isoformat()),
+    )
+    conn.commit()
+
+
+def list_intent_audit(conn: sqlite3.Connection, intent_id: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT audit_id, intent_id, from_state, to_state, error_code, occurred_at "
+        "FROM intent_audit WHERE intent_id=? ORDER BY occurred_at, audit_id",
+        (intent_id,)).fetchall()
+    cols = ("audit_id", "intent_id", "from_state", "to_state", "error_code", "occurred_at")
+    return [dict(zip(cols, r)) for r in rows]
 
 
 def find_active_intent(conn: sqlite3.Connection, user_id: str, source: str,
@@ -288,12 +327,13 @@ def cancel_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
 def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
                       from_state: str, to_state: str, *, lease_id: str | None = None,
                       lease_expires_at: str | None = None, result: str | None = None,
-                      confirmation_jti: str | None = None) -> bool:
+                      confirmation_jti: str | None = None,
+                      error_code: str | None = None) -> bool:
     """守卫式迁移：仅当当前状态仍是 from_state 才落库，返回是否改到。
 
     §2.6 并发安全：BEGIN IMMEDIATE 串行化写事务，配合 UPDATE ... WHERE state=?
     守卫实现 check-then-act 的原子性。同一设备的 device_active 唯一索引在
-    UPDATE 提交时拦截冲突的 claimed/running。
+    UPDATE 提交时拦截冲突的 claimed/running。成功迁移同时写 intent_audit 留痕。
     """
     sets, args = ["state=?"], [to_state]
     if lease_id is not None:
@@ -308,12 +348,18 @@ def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
     if confirmation_jti is not None:
         sets.append("confirmation_jti=?")
         args.append(confirmation_jti)
+    if error_code is not None:
+        sets.append("error_code=?")
+        args.append(error_code)
     args += [intent_id, user_id, from_state]
     conn.execute("BEGIN IMMEDIATE")
     try:
         cur = conn.execute(
             f"UPDATE application_intent SET {','.join(sets)} "
             "WHERE id=? AND user_id=? AND state=?", args)
+        if cur.rowcount > 0:
+            append_intent_audit(conn, intent_id, from_state, to_state,
+                                error_code=error_code)
         conn.commit()
     except sqlite3.IntegrityError:
         conn.rollback()
