@@ -170,3 +170,26 @@ class ImportDraft(BaseModel):
         if v not in CAPTURE_MODES:
             raise ValueError(f"capture_mode must be one of {CAPTURE_MODES}")
         return v
+
+
+# ---- §1.2 配对码模型 ----
+
+class PairingCodeRequest(BaseModel):
+    """签发配对码请求。"""
+
+    user_id: str = Field(min_length=1)
+    ttl_seconds: int = Field(default=600, ge=60, le=3600)  # 1-60 分钟，默认 10 分钟
+
+
+class PairingCodeResponse(BaseModel):
+    """签发配对码响应。只返回码与过期时间。"""
+
+    code: str = Field(min_length=8, max_length=8, pattern=r"^\d{8}$")
+    expires_at: str = Field(min_length=1)
+
+
+class PairingCodeValidateRequest(BaseModel):
+    """校验/兑换配对码请求（§1.3 pair 端点复用）。"""
+
+    code: str = Field(min_length=8, max_length=8, pattern=r"^\d{8}$")
+    user_id: str = Field(min_length=1)

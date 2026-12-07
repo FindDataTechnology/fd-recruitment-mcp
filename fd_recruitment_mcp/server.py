@@ -190,12 +190,39 @@ def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8331) ->
     # /health 永远可达且返回工具数（探针用），数据面 /mcp 在其外。
     from starlette.responses import JSONResponse
     from starlette.routing import Route
+    from starlette.requests import Request
 
     async def health():
         return JSONResponse({"status": "ok", "service": "fd-recruitment-mcp",
                              "tools": len(TOOLS)})
 
+    async def create_pairing_code(request: Request):
+        """§1.2 POST /v1/bridge/pairing-codes - 签发 8 位数字配对码，10 分钟 TTL，绑定 user_id。"""
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "invalid JSON"}, status_code=400)
+
+        user_id = body.get("user_id")
+        ttl_seconds = body.get("ttl_seconds", 600)
+        if not user_id or not isinstance(user_id, str):
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "user_id required"}, status_code=400)
+        if not isinstance(ttl_seconds, int) or ttl_seconds < 60 or ttl_seconds > 3600:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "ttl_seconds must be 60-3600"}, status_code=400)
+
+        c = _conn()
+        try:
+            result = store.create_pairing_code(c, user_id, ttl_seconds)
+            return JSONResponse({"status": "ok", **result})
+        except Exception as e:
+            return JSONResponse({"status": "rejected", "code": "internal_error",
+                                 "detail": str(e)}, status_code=500)
+
     app.router.routes.append(Route("/health", health, methods=["GET"]))
+    app.router.routes.append(Route("/v1/bridge/pairing-codes", create_pairing_code, methods=["POST"]))
     import uvicorn
     uvicorn.run(app, host=host, port=port, log_level="info")
 

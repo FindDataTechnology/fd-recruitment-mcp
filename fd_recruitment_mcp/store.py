@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS import_drafts (
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+-- §1.2 配对码（8 位数字、10 分钟 TTL、一次性、绑定 user_id）
+CREATE TABLE IF NOT EXISTS pairing_codes (
+    code TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS pairing_codes_user_expires ON pairing_codes (user_id, expires_at);
 -- §2.2 投递意图（SQLite 开发镜像；列语义对齐 001_application_intent.sql）
 CREATE TABLE IF NOT EXISTS application_intent (
     id TEXT PRIMARY KEY,
@@ -210,3 +219,67 @@ def count_intents(conn: sqlite3.Connection, user_id: str, since: str,
         sql += " AND source=?"
         args.append(source)
     return conn.execute(sql, args).fetchone()[0]
+
+
+# ---- §1.2 配对码持久化 ----
+
+import random
+import string
+
+
+def _generate_code() -> str:
+    """生成 8 位数字配对码。"""
+    return "".join(random.choices(string.digits, k=8))
+
+
+def create_pairing_code(conn: sqlite3.Connection, user_id: str, ttl_seconds: int = 600) -> dict:
+    """创建一个新的配对码（8 位数字、10 分钟 TTL、一次性、绑定 user_id）。"""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=ttl_seconds)
+    # 生成唯一码（极小概率碰撞，重试）
+    for _ in range(10):
+        code = _generate_code()
+        row = conn.execute("SELECT 1 FROM pairing_codes WHERE code=?", (code,)).fetchone()
+        if not row:
+            break
+    else:
+        raise RuntimeError("failed to generate unique pairing code after retries")
+    conn.execute(
+        "INSERT INTO pairing_codes (code, user_id, created_at, expires_at) VALUES (?,?,?,?)",
+        (code, user_id, now.isoformat(), expires_at.isoformat()),
+    )
+    conn.commit()
+    return {"code": code, "expires_at": expires_at.isoformat()}
+
+
+def validate_pairing_code(conn: sqlite3.Connection, code: str, user_id: str) -> dict | None:
+    """校验配对码：存在、未过期、未消费、属于该 user_id。返回行或 None。"""
+    from datetime import datetime, timezone
+    row = conn.execute(
+        "SELECT code, user_id, created_at, expires_at, consumed_at FROM pairing_codes WHERE code=?",
+        (code,),
+    ).fetchone()
+    if not row:
+        return None
+    code_val, code_user_id, created_at, expires_at, consumed_at = row
+    if code_user_id != user_id:
+        return None
+    if consumed_at is not None:
+        return None
+    if datetime.fromisoformat(expires_at.replace("Z", "+00:00")) < datetime.now(timezone.utc):
+        return None
+    return {"code": code_val, "user_id": code_user_id, "created_at": created_at,
+            "expires_at": expires_at, "consumed_at": consumed_at}
+
+
+def consume_pairing_code(conn: sqlite3.Connection, code: str) -> bool:
+    """标记配对码为已消费。返回是否成功。"""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        "UPDATE pairing_codes SET consumed_at=? WHERE code=? AND consumed_at IS NULL",
+        (now, code),
+    )
+    conn.commit()
+    return cur.rowcount > 0
