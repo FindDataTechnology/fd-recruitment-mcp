@@ -82,12 +82,17 @@ CREATE TABLE IF NOT EXISTS application_intent (
 CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
     ON application_intent (user_id, source, job_id, resume_ref_hash)
     WHERE state NOT IN ('succeeded', 'failed', 'unknown', 'cancelled');
+-- §2.6 同一设备只允许一个 active 意图（claimed/running）
+CREATE UNIQUE INDEX IF NOT EXISTS application_intent_device_active
+    ON application_intent (device_id)
+    WHERE state IN ('claimed', 'running');
 """
 
 
 def connect(db_path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=5)
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(SCHEMA)
     migrations.up(conn)
     conn.commit()
@@ -282,7 +287,12 @@ def cancel_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
 def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
                       from_state: str, to_state: str, *, lease_id: str | None = None,
                       lease_expires_at: str | None = None, result: str | None = None) -> bool:
-    """守卫式迁移：仅当当前状态仍是 from_state 才落库，返回是否改到。"""
+    """守卫式迁移：仅当当前状态仍是 from_state 才落库，返回是否改到。
+
+    §2.6 并发安全：BEGIN IMMEDIATE 串行化写事务，配合 UPDATE ... WHERE state=?
+    守卫实现 check-then-act 的原子性。同一设备的 device_active 唯一索引在
+    UPDATE 提交时拦截冲突的 claimed/running。
+    """
     sets, args = ["state=?"], [to_state]
     if lease_id is not None:
         sets.append("lease_id=?")
@@ -294,10 +304,15 @@ def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
         sets.append("result=?")
         args.append(result)
     args += [intent_id, user_id, from_state]
-    cur = conn.execute(
-        f"UPDATE application_intent SET {','.join(sets)} "
-        "WHERE id=? AND user_id=? AND state=?", args)
-    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            f"UPDATE application_intent SET {','.join(sets)} "
+            "WHERE id=? AND user_id=? AND state=?", args)
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise
     return cur.rowcount > 0
 
 

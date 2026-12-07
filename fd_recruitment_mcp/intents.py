@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -214,9 +215,16 @@ def confirm(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
 
 def claim(conn, intent_id: str, *, ctx: dict[str, Any],
           lease_id: str | None = None) -> dict[str, Any]:
-    """queued → claimed，写 60 秒租约；lease_id 缺省自动生成。"""
-    return transition(conn, intent_id, "claimed", ctx=ctx, from_state="queued",
-                      lease_id=lease_id or str(uuid.uuid4()))
+    """queued → claimed，写 60 秒租约；lease_id 缺省自动生成。
+
+    §2.6 并发：同一设备已有 claimed/running 意图时，device_active 唯一索引
+    触发 IntegrityError，返回 device_busy 而非抛异常。
+    """
+    try:
+        return transition(conn, intent_id, "claimed", ctx=ctx, from_state="queued",
+                          lease_id=lease_id or str(uuid.uuid4()))
+    except sqlite3.IntegrityError:
+        return {"status": "rejected", "code": "device_busy"}
 
 
 def start(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
