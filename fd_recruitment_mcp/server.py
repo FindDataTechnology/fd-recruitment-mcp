@@ -255,6 +255,11 @@ def _bridge_conn():
     return store.bridge_connect()
 
 
+def _pepper() -> str:
+    """设备 token 加盐。缺省空（开发）；生产应设置 FD_RECRUITMENT_DEVICE_PEPPER。"""
+    return os.environ.get("FD_RECRUITMENT_DEVICE_PEPPER", "")
+
+
 def build_mcp():
     from fastmcp import FastMCP
     mcp = FastMCP("fd-recruitment-mcp")
@@ -264,6 +269,47 @@ def build_mcp():
                list_application_intents, cancel_application_intent):
         mcp.tool()(fn)
     return mcp
+
+
+async def _pair_device_route(request):
+    """§1.3 POST /v1/bridge/pair - 配对码换设备凭证；token 只返回一次。"""
+    from starlette.responses import JSONResponse
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                             "detail": "invalid JSON"}, status_code=400)
+    try:
+        payload = M.PairingCodeValidateRequest(**body)
+    except M.ValidationError as e:
+        return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                             "detail": str(e)}, status_code=400)
+    try:
+        result = store.pair_device(_conn(), payload.code, payload.user_id, _pepper())
+    except Exception as e:
+        return JSONResponse({"status": "rejected", "code": "internal_error",
+                             "detail": str(e)}, status_code=500)
+    if result["status"] != "ok":
+        status_map = {"pairing_code_used": 409, "pairing_code_expired": 410,
+                      "pairing_code_invalid": 404}
+        return JSONResponse({"status": "rejected", "code": result["code"]},
+                            status_code=status_map.get(result["code"], 400))
+    return JSONResponse({"status": "ok", **result})
+
+
+async def _revoke_device_route(request):
+    """§1.6 POST /v1/bridge/revoke - 撤销设备：未领取意图取消、已领取停止；此后 token 一律 401。"""
+    from starlette.responses import JSONResponse
+    auth = request.headers.get("authorization", "")
+    token = auth[7:] if auth.lower().startswith("bearer ") else ""
+    c = _conn()
+    device = store.find_device_by_token(c, token, _pepper())
+    if device is None:
+        return JSONResponse({"status": "rejected", "code": "device_revoked"},
+                            status_code=401)
+    store.revoke_device(c, device["device_id"])
+    summary = store.cancel_device_intents(c, device["device_id"])
+    return JSONResponse({"status": "ok", "device_id": device["device_id"], **summary})
 
 
 def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) -> None:
@@ -380,6 +426,8 @@ def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) ->
     app.router.routes.append(
         Route("/v1/application-intents/{intent_id}/confirm",
               confirm_application_intent, methods=["POST"]))
+    app.router.routes.append(Route("/v1/bridge/pair", _pair_device_route, methods=["POST"]))
+    app.router.routes.append(Route("/v1/bridge/revoke", _revoke_device_route, methods=["POST"]))
     import uvicorn
     uvicorn.run(app, host=host, port=port, log_level="info")
 
