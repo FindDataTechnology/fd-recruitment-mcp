@@ -264,6 +264,52 @@ def claim(conn, intent_id: str, *, ctx: dict[str, Any],
         return {"status": "rejected", "code": "device_busy"}
 
 
+def claim_next(conn, *, ctx: dict[str, Any]) -> dict[str, Any]:
+    """§2.6 队列领取端点：PG 用 FOR UPDATE SKIP LOCKED，SQLite 用 BEGIN IMMEDIATE。
+
+    返回 200 信封（含 confirmation_token / payload / payload_hash / lease_id）或
+    status=empty（端点回 204）。同设备已有 claimed/running 时只能领到 empty。
+    """
+    device_id = ctx.get("device_id")
+    if not device_id:
+        return {"status": "rejected", "code": "device_revoked"}
+    lease_id = str(uuid.uuid4())
+    expires_at = (_now() + timedelta(seconds=LEASE_TTL_SEC)).isoformat()
+    intent = (store.claim_next_pg(conn, device_id, lease_id, expires_at)
+              if store.is_pg(conn) else
+              store.claim_next_sqlite(conn, device_id, lease_id, expires_at))
+    if intent is None:
+        return {"status": "empty"}
+
+    payload = {
+        "job_id": intent["job_id"],
+        "source": intent["source"],
+        "resume_ref_hash": intent["resume_ref_hash"],
+        "answers_hash": intent["answers_hash"],
+    }
+    payload_hash = C._payload_hash(payload)
+    token = C.issue_token(
+        C.secret_from_env(), intent["id"], intent["user_id"], device_id,
+        intent["source"], intent["job_id"], intent["resume_ref_hash"],
+        intent["answers_hash"], payload, jti=intent.get("confirmation_jti"))
+    return {
+        "status": "ok",
+        "intent_id": intent["id"],
+        "state": "claimed",
+        "device_id": device_id,
+        "user_id": intent["user_id"],
+        "source": intent["source"],
+        "job_id": intent["job_id"],
+        "payload": payload,
+        "payload_hash": payload_hash,
+        "confirmation_token": token,
+        "lease_id": lease_id,
+        "lease_expires_at": expires_at,
+        "lease_expires_in_sec": LEASE_TTL_SEC,
+        "heartbeat_interval_sec": HEARTBEAT_INTERVAL_SEC,
+    }
+
+
 def start(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
     return transition(conn, intent_id, "running", ctx=ctx, from_state="claimed")
 
