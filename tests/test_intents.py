@@ -99,6 +99,11 @@ def test_daily_limit_20(tmp_path):
     assert got["code"] == "daily_limit_reached"
 
 
+def test_batch_not_supported(tmp_path):
+    got = intents.create(_with_job(tmp_path), ["j1"], "r", ctx=_ctx())
+    assert got["code"] == "batch_not_supported"
+
+
 def test_idempotent_same_job(tmp_path):
     c = _with_job(tmp_path)
     a = intents.create(c, "j1", "r", ctx=_ctx())

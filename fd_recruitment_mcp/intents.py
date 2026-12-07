@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import confirmation as C
 from . import store
 
 # 只有这两个来源有本机写工具（design.md D6/D7）；其余来源不支持写。
@@ -37,10 +38,11 @@ def create(conn, job_id: str, resume_ref: str, answers: dict | None = None,
     ctx 必填键：user_id / device_id / device_online / write_enabled / sources_enabled。
     device_id 为 None 表示未配对；sources_enabled 是该用户已开启写的来源集合。
     """
+    if isinstance(job_id, (list, tuple, dict)):
+        return _rejected("batch_not_supported")
     job = store.get_job(conn, job_id)
     if job is None:
         return _rejected("invalid_job_id")
-
     source = job["source"]
     if source not in WRITE_SOURCES:
         return _rejected("external_apply_not_supported")
@@ -191,7 +193,7 @@ def _reject_transition(current: str, target: str) -> dict[str, Any]:
 
 def transition(conn, intent_id: str, target: str, *, ctx: dict[str, Any],
                from_state: str | None = None, lease_id: str | None = None,
-               result: dict | None = None) -> dict[str, Any]:
+               result: dict | None = None, confirmation_jti: str | None = None) -> dict[str, Any]:
     """守卫式状态迁移；非法迁移返回 invalid_transition，不抛异常。"""
     intent = store.get_intent(conn, intent_id, ctx["user_id"])
     if intent is None:
@@ -204,13 +206,46 @@ def transition(conn, intent_id: str, target: str, *, ctx: dict[str, Any],
                                    lease_id=lease_id, lease_expires_at=(
                                        (_now() + timedelta(seconds=LEASE_TTL_SEC)).isoformat()
                                        if lease_id is not None else None),
-                                   result=result_json):
+                                   result=result_json, confirmation_jti=confirmation_jti):
         return _reject_transition(current, target)
     return {"status": "ok", "intent_id": intent_id, "state": target}
 
 
-def confirm(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
-    return transition(conn, intent_id, "queued", ctx=ctx, from_state="awaiting_confirmation")
+def confirm(conn, intent_id: str, payload_hash: str, *, ctx: dict[str, Any],
+            acknowledge_risk: bool) -> dict[str, Any]:
+    """§2.3 UI-only confirm：awaiting_confirmation → queued，签发 5 分钟确认 token。
+
+    校验顺序：意图存在/非终态 → payload 未变 → 风险已勾选 → 设备在线 → 签发。
+    不注册为 MCP 工具，只能由确认页端点调用（server.py）。
+    """
+    intent = store.get_intent(conn, intent_id, ctx["user_id"])
+    if intent is None:
+        return {"status": "not_found", "code": "intent_not_found"}
+    if intent["state"] != "awaiting_confirmation":
+        return _reject_transition(intent["state"], "queued")
+    if intent["payload_hash"] != payload_hash:
+        return {"status": "rejected", "code": "confirmation_invalid",
+                "detail": "payload_hash mismatch"}
+    if not acknowledge_risk:
+        return {"status": "rejected", "code": "risk_not_acknowledged"}
+    if not ctx.get("device_online"):
+        return _rejected("bridge_offline")
+
+    jti = str(uuid.uuid4())
+    payload = {
+        "job_id": intent["job_id"],
+        "source": intent["source"],
+        "resume_ref_hash": intent["resume_ref_hash"],
+        "answers_hash": intent["answers_hash"],
+    }
+    if not transition(conn, intent_id, "queued", ctx=ctx, from_state="awaiting_confirmation",
+                      confirmation_jti=jti):
+        return _reject_transition("awaiting_confirmation", "queued")
+    token = C.issue_token(C.secret_from_env(), intent_id, ctx["user_id"], intent["device_id"],
+                          intent["source"], intent["job_id"], intent["resume_ref_hash"],
+                          intent["answers_hash"], payload, jti=jti)
+    return {"status": "ok", "intent_id": intent_id, "state": "queued",
+            "confirmation_token": token, "token_expires_in_sec": C.CONFIRMATION_TTL}
 
 
 def claim(conn, intent_id: str, *, ctx: dict[str, Any],
