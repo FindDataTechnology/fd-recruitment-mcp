@@ -139,6 +139,14 @@ class JobPosting(BaseModel):
 #: 投递事件结果闭集（§6.3）；blocked/failed 不冒充 applied。
 OUTCOMES = ("submitted", "already_applied", "unknown", "blocked", "failed")
 
+#: §6.5 审计写回的错误码闭集：执行器/工具结果码。写进 intent_audit 前须在此闭集内。
+AUDIT_ERROR_CODES = frozenset({
+    "submitted", "already_applied", "unknown", "blocked", "failed",
+    "tool_not_installed", "auth_required", "tool_error", "transport_error",
+    "device_mismatch", "unsupported_source", "confirmation_invalid",
+    "tool_not_implemented", "blocked_risk", "TIMEOUT", "UNPARSEABLE",
+})
+
 
 class ApplicationEvent(BaseModel):
     """一条投递事件（只追加，不代投）。证据必填，幂等键唯一。"""
