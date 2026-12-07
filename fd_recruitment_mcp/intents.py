@@ -214,9 +214,14 @@ def confirm(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
 
 def claim(conn, intent_id: str, *, ctx: dict[str, Any],
           lease_id: str | None = None) -> dict[str, Any]:
-    """queued → claimed，写 60 秒租约；lease_id 缺省自动生成。"""
-    return transition(conn, intent_id, "claimed", ctx=ctx, from_state="queued",
-                      lease_id=lease_id or str(uuid.uuid4()))
+    """queued → claimed，写 60 秒租约；并发安全（BEGIN IMMEDIATE），同一设备只允许一个。"""
+    lid = lease_id or str(uuid.uuid4())
+    if not store.claim_intent_lock(conn, intent_id, ctx["user_id"], lid,
+                                   (_now() + timedelta(seconds=LEASE_TTL_SEC)).isoformat()):
+        intent = store.get_intent(conn, intent_id, ctx["user_id"])
+        cur = intent["state"] if intent else "?"
+        return _reject_transition(cur, "claimed")
+    return {"status": "ok", "intent_id": intent_id, "state": "claimed"}
 
 
 def start(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:

@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS application_intent (
 CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
     ON application_intent (user_id, source, job_id, resume_ref_hash)
     WHERE state NOT IN ('succeeded', 'failed', 'unknown', 'cancelled');
+CREATE UNIQUE INDEX IF NOT EXISTS application_intent_device_active
+    ON application_intent (device_id)
+    WHERE device_id IS NOT NULL AND state IN ('claimed', 'running');
 """
 
 
@@ -299,6 +302,27 @@ def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
         "WHERE id=? AND user_id=? AND state=?", args)
     conn.commit()
     return cur.rowcount > 0
+
+
+# §2.6 并发领取：SQLite 无 FOR UPDATE SKIP LOCKED，用 BEGIN IMMEDIATE 序列化写锁
+def claim_intent_lock(conn: sqlite3.Connection, intent_id: str, user_id: str,
+                      lease_id: str, lease_expires_at: str) -> bool:
+    """并发安全的 queued→claimed：IMMEDIATE 写锁 + 守卫更新。"""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "UPDATE application_intent SET state='claimed', lease_id=?, lease_expires_at=? "
+            "WHERE id=? AND user_id=? AND state='queued'",
+            (lease_id, lease_expires_at, intent_id, user_id),
+        )
+        if cur.rowcount == 1:
+            conn.commit()
+            return True
+        conn.rollback()
+        return False
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False
 
 
 def renew_lease(conn: sqlite3.Connection, intent_id: str, user_id: str,
