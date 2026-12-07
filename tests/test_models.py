@@ -53,9 +53,9 @@ def test_local_mode_requires_tool_version():
 
 def test_stage_closed():
     with pytest.raises(ValidationError):
-        M.ApplicationEvent(job_id="j", stage="apply", occurred_at="x", evidence="e",
+        M.ApplicationEvent(job_id="j", source="boss", recorded_at="2026-12-06T00:00:01Z", stage="apply", occurred_at="x", evidence="e",
                            evidence_hash="a" * 64)
-    assert M.ApplicationEvent(job_id="j", stage="applied", occurred_at="x",
+    assert M.ApplicationEvent(job_id="j", source="boss", recorded_at="2026-12-06T00:00:01Z", stage="applied", occurred_at="x",
                               evidence="e", evidence_hash="a" * 64).stage == "applied"
 
 
@@ -71,9 +71,9 @@ def test_stage_set_matches_spec():
     assert set(M.STAGES) == spec_stages
     # All 7 accepted
     for s in spec_stages:
-        ev = M.ApplicationEvent(job_id="j", stage=s, occurred_at="x", evidence="e", evidence_hash="a"*64)
+        ev = M.ApplicationEvent(job_id="j", source="boss", recorded_at="2026-12-06T00:00:01Z", stage=s, occurred_at="x", evidence="e", evidence_hash="a"*64)
         assert ev.stage == s
     # Old wrong values rejected
     for s in ("discovered", "accepted"):
         with pytest.raises(ValidationError):
-            M.ApplicationEvent(job_id="j", stage=s, occurred_at="x", evidence="e", evidence_hash="a"*64)
+            M.ApplicationEvent(job_id="j", source="boss", recorded_at="2026-12-06T00:00:01Z", stage=s, occurred_at="x", evidence="e", evidence_hash="a"*64)

@@ -303,14 +303,14 @@ def _linkedin_mcp_job(row: dict[str, Any], source_tool_version: str, captured_at
 
 def linkedin_local_mcp_jobs(endpoint: str, token_file: str, source_tool_version: str,
                             timeout: float = 2.0) -> dict[str, Any]:
-    """用户自跑 MCP 的只读岗位导入；写工具被过滤且不调用。"""
+    """只经一次 GET 取用户自跑 MCP 的只读结果；写工具被过滤且不调用。"""
     if not source_tool_version:
         return {"status": "rejected", "code": "invalid_payload",
                 "detail": "missing source_tool_version"}
     res = linkedin_local_mcp(endpoint, token_file, timeout=timeout)
     if res["status"] != "ok":
         return res
-    if res.get("write_tools_blocked"):
+    if res.get("write_tools_blocked") or res.get("blocked_tools"):
         return {"status": "degraded", "code": "write_tools_blocked",
                 "detail": f"filtered write tools: {', '.join(res['blocked_tools'])}"}
     captured_at = datetime.now(timezone.utc).isoformat()

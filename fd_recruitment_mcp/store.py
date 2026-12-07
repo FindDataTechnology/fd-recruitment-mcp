@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS application_events (
     occurred_at TEXT NOT NULL,
     evidence TEXT NOT NULL,
     evidence_hash TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    recorded_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     -- §6.3 扩展列；由 migrations.up() 回填旧数据的 outcome
     outcome TEXT,
@@ -117,6 +119,11 @@ def connect(db_path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(SCHEMA)
     migrations.up(conn)
+    # 已有库的表是加列前的旧形状，SQLite 的 CREATE TABLE IF NOT EXISTS 不会补列。
+    present = {row[1] for row in conn.execute("PRAGMA table_info(application_events)")}
+    for col in ("source", "recorded_at"):
+        if col not in present:
+            conn.execute(f"ALTER TABLE application_events ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
 
@@ -171,11 +178,12 @@ def append_event(conn: sqlite3.Connection, event: dict) -> str:
         return row[0]
     event_id = event.get("event_id") or f"{event['job_id']}:{event['stage']}:{event['occurred_at']}"
     conn.execute(
-        "INSERT INTO application_events (event_id, job_id, stage, occurred_at, evidence, evidence_hash, "
+        "INSERT INTO application_events (event_id, job_id, stage, occurred_at, evidence, evidence_hash, source, recorded_at, "
         "created_at, outcome, source_tool, source_tool_version, executed_at, verification_required) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (event_id, event["job_id"], event["stage"], event["occurred_at"],
-         event["evidence"], event["evidence_hash"], event.get("created_at", ""),
+         event["evidence"], event["evidence_hash"], event.get("source", ""),
+         event.get("recorded_at") or event.get("created_at", ""), event.get("created_at", ""),
          event.get("outcome", "submitted"), event.get("source_tool", ""),
          event.get("source_tool_version", ""), event.get("executed_at", ""),
          int(bool(event.get("verification_required", False)))),
@@ -185,7 +193,7 @@ def append_event(conn: sqlite3.Connection, event: dict) -> str:
 
 
 # §6.3 扩展列的读视图字段（与 migrations.EVENT_COLUMNS 对齐）
-EVENT_EXTRA_COLS = ("outcome", "source_tool", "source_tool_version", "executed_at",
+EVENT_EXTRA_COLS = ("source", "recorded_at", "outcome", "source_tool", "source_tool_version", "executed_at",
                     "verification_required")
 
 
