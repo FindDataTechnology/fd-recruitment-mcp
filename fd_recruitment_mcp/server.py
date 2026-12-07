@@ -1,4 +1,4 @@
-"""fd-recruitment-mcp 的 MCP 工具面（六个工具 + /health）。
+"""fd-recruitment-mcp 的 MCP 工具面（十个工具 + /health）。
 
 工具命名 `动词_名词`。存储路径由 `FD_RECRUITMENT_DB` 指定（缺省 recruitment.db）。
 诚实降级：无凭据 / 无端点 → 结构化错误，不伪造岗位或事件。
@@ -24,6 +24,9 @@ TOOLS = [
     "record_application_event",
     "list_application_events",
     "create_application_intent",
+    "get_application_intent",
+    "list_application_intents",
+    "cancel_application_intent",
 ]
 
 
@@ -181,12 +184,54 @@ def create_application_intent(job_id: str, resume_ref: str,
     return _wrap(go)
 
 
+def get_application_intent(intent_id: str) -> dict[str, Any]:
+    """读一条意图的状态与结果（§2.4）。"""
+
+    def go():
+        return I.get(_conn(), intent_id, ctx=_ctx())
+
+    return _wrap(go)
+
+
+def list_application_intents(state: str | None = None) -> dict[str, Any]:
+    """列当前用户的意图，可按状态过滤（§2.4）。"""
+
+    def go():
+        return I.list_for_user(_conn(), ctx=_ctx(), state=state)
+
+    return _wrap(go)
+
+
+def cancel_application_intent(intent_id: str) -> dict[str, Any]:
+    """取消意图：仅 draft/awaiting_confirmation/queued 可取消（§2.4）。"""
+
+    def go():
+        return I.cancel(_conn(), intent_id, ctx=_ctx())
+
+    return _wrap(go)
+
+
+def _ctx() -> dict[str, Any]:
+    """服务端上下文：不信任模型注入，与 create_application_intent 同源。"""
+    return {
+        "user_id": os.environ.get("FD_RECRUITMENT_USER_ID", "local"),
+        "device_id": os.environ.get("FD_RECRUITMENT_DEVICE_ID") or None,
+        "device_online": os.environ.get("FD_RECRUITMENT_DEVICE_ONLINE", "0") == "1",
+        "write_enabled": os.environ.get("FD_RECRUITMENT_WRITE_ENABLED", "0") == "1",
+        "sources_enabled": [
+            s for s in I.WRITE_SOURCES
+            if os.environ.get(f"FD_RECRUITMENT_WRITE_{s.upper()}", "0") == "1"
+        ],
+    }
+
+
 def build_mcp():
     from fastmcp import FastMCP
     mcp = FastMCP("fd-recruitment-mcp")
     for fn in (list_recruitment_sources, preview_job_posting, import_job_posting,
                get_job_posting, record_application_event, list_application_events,
-               create_application_intent):
+               create_application_intent, get_application_intent,
+               list_application_intents, cancel_application_intent):
         mcp.tool()(fn)
     return mcp
 
