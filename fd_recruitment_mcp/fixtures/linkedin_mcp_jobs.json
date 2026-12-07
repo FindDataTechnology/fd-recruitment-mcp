@@ -1,0 +1,25 @@
+{
+  "tools": ["search_jobs", "get_job_details", "get_saved_jobs", "get_job_apply_url"],
+  "data": [
+    {
+      "job_id": "mcp-3901111111",
+      "title": "Backend Engineer",
+      "company": "华为技术有限公司",
+      "location": "Shenzhen",
+      "salary_text": "30-50K",
+      "url": "https://www.linkedin.com/jobs/view/3901111111",
+      "description": "Backend role with Go and Kubernetes.",
+      "posted_at": "2026-12-01T00:00:00Z"
+    },
+    {
+      "job_id": "mcp-3902222222",
+      "title": "Data Engineer",
+      "company": "字节跳动",
+      "location": "Beijing",
+      "salary": "面议",
+      "url": "https://www.linkedin.com/jobs/view/3902222222",
+      "description": "ETL pipelines.",
+      "posted_at": "2026-12-02T00:00:00Z"
+    }
+  ]
+}

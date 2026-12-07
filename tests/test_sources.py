@@ -172,3 +172,82 @@ def test_reject_unlawful_and_user_operated():
     assert S.reject_unlawful("scrape")["code"] == "unlawful_access_mode"
     assert S.reject_unlawful("run_local_tool")["code"] == "user_operated_only"
     assert S.reject_unlawful(None) is None
+
+def test_linkedin_local_mcp_jobs_returns_two_jobs(tmp_path):
+    """fixture 端点返回两条岗位，映射为 local_mcp JobPosting（带 source_tool/version）。"""
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    payload = _json.loads((Path(__file__).resolve().parents[1] /
+                          "fd_recruitment_mcp/fixtures/linkedin_mcp_jobs.json").read_text("utf-8"))
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = _json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = tmp_path / "token"
+    token.write_text("test-token", encoding="utf-8")
+    token.chmod(0o600)
+    try:
+        out = S.linkedin_local_mcp_jobs(f"http://127.0.0.1:{port}/mcp", str(token), "1.2.3")
+    finally:
+        server.shutdown()
+    assert out["status"] == "ok"
+    assert len(out["jobs"]) == 2
+    assert out["tools"] == list(S.READ_TOOLS_LINKEDIN)
+    for job in out["jobs"]:
+        assert job["capture_mode"] == "local_mcp"
+        assert job["source_tool"] == S.LINKEDIN_MCP_TOOL
+        assert job["source_tool_version"] == "1.2.3"
+        assert job["company_anchor"] in ("legal_name", "unresolved")
+    assert out["jobs"][0]["company_anchor"] == "legal_name"
+    assert out["jobs"][0]["source_job_id"] == "3901111111"
+
+
+def test_linkedin_local_mcp_jobs_requires_version(tmp_path):
+    out = S.linkedin_local_mcp_jobs("http://127.0.0.1:1/mcp", "/nonexistent-token", "")
+    assert out["code"] == "invalid_payload"
+
+
+def test_linkedin_local_mcp_jobs_blocks_write_tools(tmp_path):
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = _json.dumps({"tools": ["search_jobs", "submit_easy_apply"], "data": []}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    token = tmp_path / "token"
+    token.write_text("test-token", encoding="utf-8")
+    token.chmod(0o600)
+    try:
+        out = S.linkedin_local_mcp_jobs(f"http://127.0.0.1:{port}/mcp", str(token), "1.2.3")
+    finally:
+        server.shutdown()
+    assert out["status"] == "degraded"
+    assert out["code"] == "write_tools_blocked"
+    assert "jobs" not in out
