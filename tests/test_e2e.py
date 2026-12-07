@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
-from fd_recruitment_mcp import server
+from fd_recruitment_mcp import server, store
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fd_recruitment_mcp" / "fixtures"
 
@@ -63,10 +63,26 @@ def test_expired_draft(tmp_path, monkeypatch):
 
 
 def test_linkedin_export_preview_single():
-    csv = (FIXTURES / "linkedin_jobs.csv").read_text(encoding="utf-8")
-    p = server.preview_job_posting(csv, "linkedin", "user_export")
+    single = ("Title,Company,Location,Date Applied,Status,URL\n"
+              "Backend,Acme,S,2026-11-20,Applied,https://www.linkedin.com/jobs/view/3901234567\n")
+    p = server.preview_job_posting(single, "linkedin", "user_export")
     assert p["status"] == "ok" and p["job"]["source"] == "linkedin"
     assert p["job"]["capture_mode"] == "user_export"
+
+
+def test_preview_batch_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("FD_RECRUITMENT_DB", str(tmp_path / "e2e.db"))
+    csv = (FIXTURES / "linkedin_jobs.csv").read_text(encoding="utf-8")
+    p = server.preview_job_posting(csv, "linkedin", "user_export")
+    assert p["status"] == "rejected" and p["code"] == "single_job_only"
+
+
+def test_preview_writes_no_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("FD_RECRUITMENT_DB", str(tmp_path / "e2e.db"))
+    text = (FIXTURES / "boss_paste.txt").read_text(encoding="utf-8")
+    server.preview_job_posting(text, "boss", "manual_paste")
+    c = store.connect(str(tmp_path / "e2e.db"))
+    assert c.execute("SELECT COUNT(*) FROM job_postings").fetchone()[0] == 0
 
 
 def test_list_sources_tool():

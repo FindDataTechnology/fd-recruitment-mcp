@@ -71,8 +71,11 @@ def preview_job_posting(text: str, source: str, capture_mode: str,
     """只解析一条，返回草稿、缺失字段、raw_hash、expires_at；不写库；批量输入拒绝。"""
 
     def go():
-        if capture_mode == "user_export" and text.count("\n") > 1 and "\n" in text:
-            pass  # CSV 允许多行（首行表头）
+        if capture_mode == "user_export":
+            jobs, _ = S.parse_linkedin_export(text)
+            if len(jobs) > 1:
+                return {"status": "rejected", "code": "single_job_only",
+                        "detail": "preview 只解析一条；批量导入不支持，请逐条预览"}
         post, missing = _draft_from(text, source, capture_mode)
         draft_id = hashlib.sha256(
             f"{source}:{capture_mode}:{post['raw_hash']}".encode("utf-8")).hexdigest()[:16]
