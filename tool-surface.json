@@ -1,0 +1,190 @@
+{
+  "schema": "mcp-tool-surface/v1",
+  "server": "fd-recruitment-mcp",
+  "entry_path": "/fd-recruitment-mcp",
+  "product_line": "commitment",
+  "hosting": [
+    "shared-instance"
+  ],
+  "description": "招聘来源连接器：把用户已获取的岗位变成可溯源记录（六个工具）。首版全部模式零系统侧凭据——不登录、不抓取、不批量、不代投。",
+  "skills_eligible_for_packs": [
+    "commitment-market-seeker",
+    "commitment-market-owner",
+    "employer-attestation",
+    "trial-task-consent"
+  ],
+  "tool_annotations": {
+    "list_recruitment_sources": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "preview_job_posting": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "import_job_posting": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "get_job_posting": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "record_application_event": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "list_application_events": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  "output_structure": {
+    "declared": {
+      "list_recruitment_sources": {
+        "top": [
+          "status",
+          "sources"
+        ],
+        "item_keys": [
+          "source",
+          "mode",
+          "status",
+          "reason",
+          "last_checked_at"
+        ]
+      },
+      "preview_job_posting": {
+        "top": [
+          "status",
+          "draft_id",
+          "job",
+          "missing",
+          "raw_hash",
+          "expires_at"
+        ],
+        "item_keys": [
+          "title",
+          "company_display_name",
+          "company_legal_name",
+          "company_anchor",
+          "location",
+          "salary_min",
+          "salary_max",
+          "salary_text",
+          "salary_currency",
+          "job_type",
+          "description",
+          "requirements",
+          "posted_at",
+          "source_url",
+          "source_platform",
+          "capture_mode",
+          "raw_hash"
+        ]
+      },
+      "import_job_posting": {
+        "top": [
+          "status",
+          "job_id",
+          "job"
+        ]
+      },
+      "get_job_posting": {
+        "top": [
+          "status",
+          "job"
+        ]
+      },
+      "record_application_event": {
+        "top": [
+          "status",
+          "event_id",
+          "job_id",
+          "stage",
+          "occurred_at",
+          "evidence",
+          "evidence_hash"
+        ]
+      },
+      "list_application_events": {
+        "top": [
+          "status",
+          "events"
+        ],
+        "item_keys": [
+          "event_id",
+          "job_id",
+          "stage",
+          "occurred_at",
+          "evidence",
+          "evidence_hash"
+        ]
+      }
+    },
+    "undeclared": [],
+    "note": "所有工具的返回结构已在 output_structure.declared 完整声明。"
+  },
+  "naming_convention": {
+    "order": "verb_noun",
+    "applies_to": "new_tools",
+    "note": "新工具一律 `动词_名词`。既有名词序工具**不改名**——改名会破坏已发布 pack 的引用；它们在本清单中登记为 historical，改名的唯一正当路径是组 6.5 的兼容期机制。",
+    "historical": "see tool_naming_legacy",
+    "prefix_policy": "跨服务同名工具不得靠前缀区分（前缀是服务标识而非工具语义）；同名消解靠描述里写明部署与数据源差异。"
+  },
+  "tool_groups": [
+    {
+      "group": "sources",
+      "level": "commercial",
+      "tools": [
+        "list_recruitment_sources"
+      ],
+      "data_sources": [
+        "本地配置 sources.yaml（6 来源×模式组合）"
+      ],
+      "notes": "返回来源目录与可用模式；unavailable 的来源不返回空岗位列表。"
+    },
+    {
+      "group": "capture",
+      "level": "commercial",
+      "tools": [
+        "preview_job_posting",
+        "import_job_posting",
+        "get_job_posting"
+      ],
+      "data_sources": [
+        "SQLite（FD_RECRUITMENT_DB，缺省 recruitment.db）"
+      ],
+      "notes": "preview 只解析不落库，返回草稿与缺失字段；import 需 draft_id + confirm=true 才写库，幂等；get 读单条含溯源字段。"
+    },
+    {
+      "group": "events",
+      "level": "commercial",
+      "tools": [
+        "record_application_event",
+        "list_application_events"
+      ],
+      "data_sources": [
+        "SQLite（FD_RECRUITMENT_DB，缺省 recruitment.db）"
+      ],
+      "notes": "record 追加投递事件（证据必填、幂等键含 evidence_hash）；list 只读溯源。"
+    }
+  ],
+  "registry": {
+    "entry_path": "/fd-recruitment-mcp",
+    "upstream": "<upstream-mcp-endpoint>",
+    "expected_tool_count": 6
+  }
+}
