@@ -6,7 +6,7 @@
   "hosting": [
     "shared-instance"
   ],
-  "description": "招聘来源连接器：把用户已获取的岗位变成可溯源记录（六个工具）。首版全部模式零系统侧凭据——不登录、不抓取、不批量、不代投。",
+  "description": "招聘来源连接器：把用户已获取的岗位变成可溯源记录（十个工具）。首版全部模式零系统侧凭据——不登录、不抓取、不批量、不代投。",
   "skills_eligible_for_packs": [
     "commitment-market-seeker",
     "commitment-market-owner",
@@ -48,6 +48,30 @@
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "create_application_intent": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "get_application_intent": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "list_application_intents": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "cancel_application_intent": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
       "openWorldHint": false
     }
   },
@@ -132,6 +156,57 @@
           "evidence",
           "evidence_hash"
         ]
+      },
+      "create_application_intent": {
+        "top": [
+          "status",
+          "intent_id",
+          "preview",
+          "payload_hash",
+          "state"
+        ]
+      },
+      "get_application_intent": {
+        "top": [
+          "status",
+          "intent"
+        ],
+        "item_keys": [
+          "intent_id",
+          "state",
+          "source",
+          "job_id",
+          "preview",
+          "payload_hash",
+          "error_code",
+          "result",
+          "created_at"
+        ]
+      },
+      "list_application_intents": {
+        "top": [
+          "status",
+          "count",
+          "intents"
+        ],
+        "item_keys": [
+          "intent_id",
+          "state",
+          "source",
+          "job_id",
+          "preview",
+          "payload_hash",
+          "error_code",
+          "result",
+          "created_at"
+        ]
+      },
+      "cancel_application_intent": {
+        "top": [
+          "status",
+          "intent_id",
+          "state"
+        ]
       }
     },
     "undeclared": [],
@@ -180,11 +255,25 @@
         "SQLite（FD_RECRUITMENT_DB，缺省 recruitment.db）"
       ],
       "notes": "record 追加投递事件（证据必填、幂等键含 evidence_hash）；list 只读溯源。"
+    },
+    {
+      "group": "intents",
+      "level": "commercial",
+      "tools": [
+        "create_application_intent",
+        "get_application_intent",
+        "list_application_intents",
+        "cancel_application_intent"
+      ],
+      "data_sources": [
+        "SQLite（FD_RECRUITMENT_DB，缺省 recruitment.db）"
+      ],
+      "notes": "投递意图四工具：create 存 awaiting_confirmation 意图（幂等，同岗位+简历返回既有）；get/list 读意图状态与结果；cancel 仅 draft/awaiting_confirmation/queued 可取消。"
     }
   ],
   "registry": {
     "entry_path": "/fd-recruitment-mcp",
     "upstream": "<upstream-mcp-endpoint>",
-    "expected_tool_count": 6
+    "expected_tool_count": 10
   }
 }
