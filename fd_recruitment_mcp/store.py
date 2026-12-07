@@ -14,6 +14,8 @@ import json
 import sqlite3
 from typing import Any, Iterable
 
+from . import migrations
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS job_postings (
     job_id TEXT PRIMARY KEY,
@@ -32,6 +34,12 @@ CREATE TABLE IF NOT EXISTS application_events (
     evidence TEXT NOT NULL,
     evidence_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    -- §6.3 扩展列；由 migrations.up() 回填旧数据的 outcome
+    outcome TEXT,
+    source_tool TEXT NOT NULL DEFAULT '',
+    source_tool_version TEXT NOT NULL DEFAULT '',
+    executed_at TEXT NOT NULL DEFAULT '',
+    verification_required INTEGER NOT NULL DEFAULT 0,
     UNIQUE (job_id, stage, occurred_at, evidence_hash),
     FOREIGN KEY (job_id) REFERENCES job_postings(job_id) ON DELETE CASCADE
 );
@@ -79,6 +87,7 @@ def connect(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    migrations.up(conn)
     conn.commit()
     return conn
 
@@ -133,25 +142,35 @@ def append_event(conn: sqlite3.Connection, event: dict) -> str:
         return row[0]
     event_id = event.get("event_id") or f"{event['job_id']}:{event['stage']}:{event['occurred_at']}"
     conn.execute(
-        "INSERT INTO application_events (event_id, job_id, stage, occurred_at, evidence, evidence_hash, created_at) "
-        "VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO application_events (event_id, job_id, stage, occurred_at, evidence, evidence_hash, "
+        "created_at, outcome, source_tool, source_tool_version, executed_at, verification_required) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (event_id, event["job_id"], event["stage"], event["occurred_at"],
-         event["evidence"], event["evidence_hash"], event.get("created_at", "")),
+         event["evidence"], event["evidence_hash"], event.get("created_at", ""),
+         event.get("outcome", "submitted"), event.get("source_tool", ""),
+         event.get("source_tool_version", ""), event.get("executed_at", ""),
+         int(bool(event.get("verification_required", False)))),
     )
     conn.commit()
     return event_id
 
 
+# §6.3 扩展列的读视图字段（与 migrations.EVENT_COLUMNS 对齐）
+EVENT_EXTRA_COLS = ("outcome", "source_tool", "source_tool_version", "executed_at",
+                    "verification_required")
+
+
 def list_events(conn: sqlite3.Connection, job_id: str | None = None) -> list[dict]:
+    cols = ("'event_id', event_id, 'job_id', job_id, 'stage', stage, "
+            "'occurred_at', occurred_at, 'evidence', evidence, 'evidence_hash', evidence_hash, "
+            + ", ".join(f"'{c}', {c}" for c in EVENT_EXTRA_COLS))
     if job_id:
         rows = conn.execute(
-            "SELECT data FROM (SELECT json_object('event_id', event_id, 'job_id', job_id, 'stage', stage, "
-            "'occurred_at', occurred_at, 'evidence', evidence, 'evidence_hash', evidence_hash) AS data "
+            f"SELECT data FROM (SELECT json_object({cols}) AS data "
             "FROM application_events WHERE job_id=? ORDER BY occurred_at)", (job_id,)).fetchall()
     else:
         rows = conn.execute(
-            "SELECT json_object('event_id', event_id, 'job_id', job_id, 'stage', stage, "
-            "'occurred_at', occurred_at, 'evidence', evidence, 'evidence_hash', evidence_hash) AS data "
+            f"SELECT json_object({cols}) AS data "
             "FROM application_events ORDER BY occurred_at").fetchall()
     return [json.loads(r[0]) for r in rows]
 

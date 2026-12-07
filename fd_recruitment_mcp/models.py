@@ -12,7 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
-from pydantic import BaseModel, Field, ValidationError, field_validator  # noqa: F401
+from pydantic import (BaseModel, Field, ValidationError, field_validator,  # noqa: F401
+                      model_validator)
 
 #: 捕获模式闭集（系统侧 system + 本机侧 user）
 CAPTURE_MODES = (
@@ -135,6 +136,10 @@ class JobPosting(BaseModel):
                     "capture_mode in local_* requires source_tool and source_tool_version")
 
 
+#: 投递事件结果闭集（§6.3）；blocked/failed 不冒充 applied。
+OUTCOMES = ("submitted", "already_applied", "unknown", "blocked", "failed")
+
+
 class ApplicationEvent(BaseModel):
     """一条投递事件（只追加，不代投）。证据必填，幂等键唯一。"""
 
@@ -143,6 +148,11 @@ class ApplicationEvent(BaseModel):
     occurred_at: str = Field(min_length=1)
     evidence: str = Field(min_length=1)
     evidence_hash: str = Field(min_length=1)
+    outcome: str = "submitted"
+    source_tool: str = ""
+    source_tool_version: str = ""
+    executed_at: str = ""
+    verification_required: bool = False
 
     @field_validator("stage")
     @classmethod
@@ -150,6 +160,22 @@ class ApplicationEvent(BaseModel):
         if v not in STAGES:
             raise ValueError(f"stage must be one of {STAGES}")
         return v
+
+    @field_validator("outcome")
+    @classmethod
+    def _outcome_in_closed(cls, v: str) -> str:
+        if v not in OUTCOMES:
+            raise ValueError(f"outcome must be one of {OUTCOMES}")
+        return v
+
+    @model_validator(mode="after")
+    def _outcome_stage_consistency(self):
+        if self.outcome == "unknown":
+            if self.stage != "applied" or not self.verification_required:
+                raise ValueError("unknown outcome requires stage=applied and verification_required")
+        if self.outcome in ("blocked", "failed") and self.stage == "applied":
+            raise ValueError("blocked/failed must not write stage=applied")
+        return self
 
 
 class ImportDraft(BaseModel):

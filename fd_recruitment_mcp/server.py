@@ -125,7 +125,10 @@ def get_job_posting(job_id: str, source: str | None = None) -> dict[str, Any]:
 
 
 def record_application_event(job_id: str, stage: str, occurred_at: str,
-                             evidence: str) -> dict[str, Any]:
+                             evidence: str, *, outcome: str = "submitted",
+                             source_tool: str = "", source_tool_version: str = "",
+                             executed_at: str = "",
+                             verification_required: bool = False) -> dict[str, Any]:
     """追加一条投递事件；证据必填；`(job_id, stage, occurred_at, evidence_hash)` 幂等。"""
 
     def go():
@@ -133,10 +136,16 @@ def record_application_event(job_id: str, stage: str, occurred_at: str,
             return {"status": "not_found", "jobId": job_id}
         if not evidence:
             return {"status": "rejected", "code": "evidence_required"}
-        ev = M.ApplicationEvent(
-            job_id=job_id, stage=stage, occurred_at=occurred_at,
-            evidence=evidence, evidence_hash=hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
-        ).model_dump()
+        try:
+            ev = M.ApplicationEvent(
+                job_id=job_id, stage=stage, occurred_at=occurred_at,
+                evidence=evidence, evidence_hash=hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
+                outcome=outcome, source_tool=source_tool,
+                source_tool_version=source_tool_version, executed_at=executed_at,
+                verification_required=verification_required,
+            ).model_dump()
+        except M.ValidationError as e:
+            return {"status": "rejected", "code": "invalid_event", "detail": str(e)}
         event_id = store.append_event(_conn(), ev)
         return {"status": "ok", "event_id": event_id, **ev}
 
