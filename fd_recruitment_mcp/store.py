@@ -61,6 +61,16 @@ CREATE TABLE IF NOT EXISTS pairing_codes (
     consumed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS pairing_codes_user_expires ON pairing_codes (user_id, expires_at);
+-- §1.3/§1.6 设备身份：token 只存 sha256(token+pepper)，revoked=1 后该设备一切 token 校验失败（claim 401）
+CREATE TABLE IF NOT EXISTS devices (
+    device_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS devices_user_revoked ON devices (user_id, revoked);
 -- §2.2 投递意图（SQLite 开发镜像；列语义对齐 001_application_intent.sql）
 CREATE TABLE IF NOT EXISTS application_intent (
     id TEXT PRIMARY KEY,
@@ -406,3 +416,111 @@ def consume_pairing_code(conn: sqlite3.Connection, code: str) -> bool:
     )
     conn.commit()
     return cur.rowcount > 0
+
+
+# ---- §1.3/§1.6 设备身份与撤销 ----
+
+import hashlib
+import secrets
+import uuid
+
+
+def device_token_hash(token: str, pepper: str = "") -> str:
+    """云端只存 sha256(token + pepper)，明文 token 不落盘（与 bridge 侧同口径）。"""
+    return hashlib.sha256((token + pepper).encode("utf-8")).hexdigest()
+
+
+def pair_device(conn: sqlite3.Connection, code: str, user_id: str, pepper: str = "") -> dict:
+    """校验一次性配对码并签发设备凭证。
+
+    返回：
+    - ok: {"status": "ok", "device_id": UUID, "token": 32 字节 base64url}
+    - rejected: pairing_code_used / pairing_code_expired / pairing_code_invalid
+
+    兑换原子化：BEGIN IMMEDIATE + 消费守卫 UPDATE，同一码并发兑换只有先到者成功。
+    """
+    from datetime import datetime, timezone
+    row = conn.execute(
+        "SELECT user_id, consumed_at, expires_at FROM pairing_codes WHERE code=?",
+        (code,),
+    ).fetchone()
+    if row is None or row[0] != user_id:
+        return {"status": "rejected", "code": "pairing_code_invalid"}
+    if row[1] is not None:
+        return {"status": "rejected", "code": "pairing_code_used"}
+    if datetime.fromisoformat(row[2].replace("Z", "+00:00")) < datetime.now(timezone.utc):
+        return {"status": "rejected", "code": "pairing_code_expired"}
+
+    token = secrets.token_urlsafe(32)  # 32 字节 → base64url，一次性返回
+    device_id = str(uuid.uuid4())
+    token_hash = device_token_hash(token, pepper)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "UPDATE pairing_codes SET consumed_at=? WHERE code=? AND consumed_at IS NULL",
+            (datetime.now(timezone.utc).isoformat(), code),
+        )
+        if cur.rowcount == 0:  # 并发兑换：别人先消费了
+            conn.rollback()
+            return {"status": "rejected", "code": "pairing_code_used"}
+        conn.execute(
+            "INSERT INTO devices (device_id, user_id, token_hash, revoked, created_at) "
+            "VALUES (?,?,?,0,?)",
+            (device_id, user_id, token_hash, datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise
+    return {"status": "ok", "device_id": device_id, "token": token}
+
+
+def find_device_by_token(conn: sqlite3.Connection, token: str, pepper: str = "") -> dict | None:
+    """按设备 token 查设备（已撤销的一律 None ⇒ claim/status 401）。"""
+    row = conn.execute(
+        "SELECT device_id, user_id, revoked, created_at FROM devices "
+        "WHERE token_hash=? AND revoked=0",
+        (device_token_hash(token, pepper),),
+    ).fetchone()
+    if not row:
+        return None
+    return {"device_id": row[0], "user_id": row[1], "revoked": row[2], "created_at": row[3]}
+
+
+def revoke_device(conn: sqlite3.Connection, device_id: str) -> bool:
+    """标记设备撤销。已撤销的重复调用返回 False（幂等不报错）。"""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        "UPDATE devices SET revoked=1, revoked_at=? WHERE device_id=? AND revoked=0",
+        (now, device_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def cancel_device_intents(conn: sqlite3.Connection, device_id: str) -> dict:
+    """撤销后停掉该设备的全部未终态意图。
+
+    未领取（draft/awaiting_confirmation/queued）→ cancelled；
+    已领取（claimed/running）→ cancelled 并记 error_code=device_revoked（执行器安全点停止）。
+    """
+    TERMINAL = ("succeeded", "failed", "unknown", "cancelled")
+    rows = conn.execute(
+        "SELECT id, state FROM application_intent "
+        "WHERE device_id=? AND state NOT IN (%s)" % ",".join("?" * len(TERMINAL)),
+        (device_id, *TERMINAL),
+    ).fetchall()
+    cancelled = stopped = 0
+    for iid, state in rows:
+        if state in ("claimed", "running"):
+            conn.execute(
+                "UPDATE application_intent SET state='cancelled', error_code='device_revoked' "
+                "WHERE id=?", (iid,))
+            stopped += 1
+        else:
+            conn.execute(
+                "UPDATE application_intent SET state='cancelled' WHERE id=?", (iid,))
+            cancelled += 1
+    conn.commit()
+    return {"cancelled": cancelled, "stopped": stopped}
