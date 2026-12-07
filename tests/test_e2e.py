@@ -88,3 +88,12 @@ def test_preview_writes_no_rows(tmp_path, monkeypatch):
 def test_list_sources_tool():
     out = server.list_recruitment_sources()
     assert out["status"] == "ok" and len(out["sources"]) == 7
+
+
+def test_record_event_requires_evidence():
+    text = (FIXTURES / "boss_paste.txt").read_text(encoding="utf-8")
+    p = server.preview_job_posting(text, "boss", "manual_paste")
+    imp = server.import_job_posting(p["draft_id"], confirm=True)
+    jid = imp["job_id"]
+    out = server.record_application_event(jid, "applied", "2026-12-06T02:00:00Z", "")
+    assert out["code"] == "evidence_required"

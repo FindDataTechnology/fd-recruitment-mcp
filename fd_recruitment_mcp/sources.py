@@ -240,11 +240,15 @@ WRITE_TOOLS = ("submit_easy_apply", "apply", "greet", "message", "save_job",
                "dismiss_job", "get_easy_apply_form")
 
 
-def filter_local_tools(tool_names: list[str]) -> tuple[list[str], list[str]]:
+def filter_local_tools(tool_names: list[str]) -> dict[str, Any]:
     """只保留读工具；发现写工具返回 write_tools_blocked 信号。"""
     read = [t for t in tool_names if t in READ_TOOLS_LINKEDIN]
     wrote = [t for t in tool_names if t in WRITE_TOOLS]
-    return read, wrote
+    return {
+        "read_tools": read,
+        "blocked_tools": wrote,
+        "write_tools_blocked": len(wrote) > 0,
+    }
 
 
 def linkedin_local_mcp(endpoint: str, token_file: str, timeout: float = 2.0) -> dict[str, Any]:
@@ -263,7 +267,16 @@ def linkedin_local_mcp(endpoint: str, token_file: str, timeout: float = 2.0) -> 
             payload = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError) as e:
         return {"status": "degraded", "code": "local_tool_unreachable", "detail": str(e)}
-    return {"status": "ok", "tools": payload.get("tools", payload)}
+    tools = payload.get("tools", payload)
+    if isinstance(tools, list):
+        filter_result = filter_local_tools(tools)
+        return {
+            "status": "ok",
+            "tools": filter_result["read_tools"],
+            "write_tools_blocked": filter_result["write_tools_blocked"],
+            "blocked_tools": filter_result["blocked_tools"],
+        }
+    return {"status": "ok", "tools": tools}
 
 
 def import_boss_cli_envelope(json_text: str) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:

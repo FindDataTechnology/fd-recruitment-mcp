@@ -83,10 +83,54 @@ def test_boss_official_api_unlawful():
 
 
 def test_local_mcp_filters_write_tools():
-    read, wrote = S.filter_local_tools(
+    result = S.filter_local_tools(
         ["search_jobs", "get_job_details", "submit_easy_apply", "save_job"])
-    assert read == ["search_jobs", "get_job_details"]
-    assert "submit_easy_apply" in wrote and "save_job" in wrote
+    assert result["read_tools"] == ["search_jobs", "get_job_details"]
+    assert "submit_easy_apply" in result["blocked_tools"]
+    assert "save_job" in result["blocked_tools"]
+    assert result["write_tools_blocked"] is True
+
+
+def test_local_mcp_no_write_tools_not_blocked():
+    result = S.filter_local_tools(["search_jobs", "get_job_details"])
+    assert result["write_tools_blocked"] is False
+    assert result["blocked_tools"] == []
+
+
+def test_local_mcp_fixture_endpoint_returns_two_jobs(tmp_path):
+    """fixture HTTP 端点返回两条岗位；写工具被过滤并置 write_tools_blocked。"""
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = _json.dumps({"tools": [
+                "search_jobs", "get_job_details", "submit_easy_apply"]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    token = tmp_path / "token"
+    token.write_text("test-token", encoding="utf-8")
+    token.chmod(0o600)
+    try:
+        out = S.linkedin_local_mcp(f"http://127.0.0.1:{port}/mcp", str(token), timeout=2.0)
+    finally:
+        server.shutdown()
+    assert out["status"] == "ok"
+    assert out["tools"] == ["search_jobs", "get_job_details"]
+    assert out["write_tools_blocked"] is True
+    assert "submit_easy_apply" in out["blocked_tools"]
 
 
 def test_local_mcp_unreachable_no_network():

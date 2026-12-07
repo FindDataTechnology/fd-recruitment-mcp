@@ -17,9 +17,9 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 EXIT_OK, EXIT_UNEXPECTED, EXIT_DEGRADED = 0, 1, 2
 
 
-def _probe(row: dict, work) -> tuple[str, int]:
+def _probe(work) -> tuple[str, int]:
     try:
-        return work(row)
+        return work()
     except Exception as e:  # 探针不抛栈
         return f"unexpected: {e}", EXIT_UNEXPECTED
 
@@ -33,7 +33,7 @@ def run(db: str | None = None) -> tuple[list[dict], int]:
         ok = post["company_anchor"] == "unresolved" and post["salary_min"] is None
         return ("boss manual_paste available", EXIT_OK if ok else EXIT_UNEXPECTED)
 
-    results.append(_probe({}, boss_manual))
+    results.append(_probe(boss_manual))
 
     def linkedin_export():
         text = (FIXTURES / "linkedin_jobs.csv").read_text(encoding="utf-8")
@@ -41,7 +41,7 @@ def run(db: str | None = None) -> tuple[list[dict], int]:
         ok = len(jobs) == 2 and len(events) == 1 and events[0]["stage"] == "applied"
         return ("linkedin user_export available", EXIT_OK if ok else EXIT_UNEXPECTED)
 
-    results.append(_probe({}, linkedin_export))
+    results.append(_probe(linkedin_export))
 
     def official_401():
         out = S.official_api_stub("linkedin")
@@ -49,7 +49,7 @@ def run(db: str | None = None) -> tuple[list[dict], int]:
         return ("linkedin official 401 degraded/auth_required",
                 EXIT_OK if ok else EXIT_DEGRADED)
 
-    results.append(_probe({}, official_401))
+    results.append(_probe(official_401))
 
     def no_legal_mode():
         sources = S.list_recruitment_sources()
@@ -58,7 +58,7 @@ def run(db: str | None = None) -> tuple[list[dict], int]:
         return ("boss has an available legal mode (unsupported official_api alone)",
                 EXIT_OK if ok else EXIT_DEGRADED)
 
-    results.append(_probe({}, no_legal_mode))
+    results.append(_probe(no_legal_mode))
 
     worst = max(r[1] for r in results)
     return results, worst
