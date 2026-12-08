@@ -312,6 +312,40 @@ def find_active_intent(conn: sqlite3.Connection, user_id: str, source: str,
     return dict(zip(INTENT_COLS, row)) if row else None
 
 
+#: §8.7 已"投出去过"的意图状态。unknown 也在内：纪律是绝不重试 unknown。
+ATTEMPTED_STATES = ("queued", "claimed", "running", "succeeded", "unknown")
+
+#: §8.7 只有这两种事件结果代表平台侧确实收到过一次投递。
+APPLIED_OUTCOMES = ("submitted", "already_applied")
+
+
+def find_prior_attempt(conn: sqlite3.Connection, user_id: str, source: str,
+                       job_id: str, resume_ref_hash: str) -> dict | None:
+    """同一岗位+简历是否已有过尝试（含 unknown 终态），用于拒绝二次投递。"""
+    marks = ",".join("?" for _ in ATTEMPTED_STATES)
+    row = conn.execute(
+        "SELECT " + ",".join(INTENT_COLS) + " FROM application_intent "
+        "WHERE user_id=? AND source=? AND job_id=? AND resume_ref_hash=? "
+        f"AND (state IN ({marks}) OR COALESCE(attempts,0) > 0) "
+        "ORDER BY created_at DESC LIMIT 1",
+        (user_id, source, job_id, resume_ref_hash, *ATTEMPTED_STATES),
+    ).fetchone()
+    return dict(zip(INTENT_COLS, row)) if row else None
+
+
+def find_applied_event(conn: sqlite3.Connection, job_id: str) -> dict | None:
+    """岗位是否已有 applied 且 outcome 为 submitted/already_applied 的事件。"""
+    marks = ",".join("?" for _ in APPLIED_OUTCOMES)
+    row = conn.execute(
+        "SELECT event_id, job_id, stage, outcome, occurred_at, evidence_hash, intent_id "
+        f"FROM application_events WHERE job_id=? AND stage='applied' AND outcome IN ({marks}) "
+        "ORDER BY occurred_at DESC LIMIT 1",
+        (job_id, *APPLIED_OUTCOMES),
+    ).fetchone()
+    cols = ("event_id", "job_id", "stage", "outcome", "occurred_at", "evidence_hash", "intent_id")
+    return dict(zip(cols, row)) if row else None
+
+
 def count_intents(conn: sqlite3.Connection, user_id: str, since: str,
                   source: str | None = None) -> int:
     sql = "SELECT COUNT(*) FROM application_intent WHERE user_id=? AND created_at>=?"

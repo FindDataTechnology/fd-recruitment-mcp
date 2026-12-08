@@ -82,6 +82,19 @@ def create(conn, job_id: str, resume_ref: str, answers: dict | None = None,
             "state": "awaiting_confirmation",
         }
 
+    # §8.7 二次投递护栏：平台侧已收到过（applied 事件）直接拒；有过尝试（含 unknown）也拒，
+    # 因为纪律是"绝不重试 unknown"，只允许人工在确认页看到理由后换岗位。
+    applied = store.find_applied_event(conn, job_id)
+    if applied:
+        return _rejected("already_applied",
+                         f"event_id={applied['event_id']} outcome={applied['outcome']} "
+                         f"occurred_at={applied['occurred_at']}")
+    prior = store.find_prior_attempt(conn, ctx["user_id"], source, job_id, resume_ref_hash)
+    if prior:
+        return _rejected("duplicate_intent",
+                         f"intent_id={prior['id']} state={prior['state']} "
+                         f"attempts={prior.get('attempts', 0)}")
+
     if store.count_intents(conn, ctx["user_id"],
                            (now - timedelta(seconds=60)).isoformat(), source) >= 1:
         return _rejected("rate_limited")
