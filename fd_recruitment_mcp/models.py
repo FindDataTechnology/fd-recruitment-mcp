@@ -232,7 +232,10 @@ class PairingCodeResponse(BaseModel):
 
 
 class PairingCodeValidateRequest(BaseModel):
-    """校验/兑换配对码请求（§1.3 pair 端点复用）。"""
+    """校验/兑换配对码请求（§1.3 pair 端点复用）。
+
+    §8.7：bridge 只知道 code；user_id 可省略，由服务端按码反查。
+    """
 
     code: str = Field(min_length=8, max_length=8, pattern=r"^\d{8}$")
-    user_id: str = Field(min_length=1)
+    user_id: str | None = None

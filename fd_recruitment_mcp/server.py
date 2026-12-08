@@ -178,17 +178,7 @@ def create_application_intent(job_id: str, resume_ref: str,
     """创建投递意图（§2.2）。设备/开关等上下文来自服务端环境，不由模型注入。"""
 
     def go():
-        ctx = {
-            "user_id": os.environ.get("FD_RECRUITMENT_USER_ID", "local"),
-            "device_id": os.environ.get("FD_RECRUITMENT_DEVICE_ID") or None,
-            "device_online": os.environ.get("FD_RECRUITMENT_DEVICE_ONLINE", "0") == "1",
-            "write_enabled": os.environ.get("FD_RECRUITMENT_WRITE_ENABLED", "0") == "1",
-            "sources_enabled": [
-                s for s in I.WRITE_SOURCES
-                if os.environ.get(f"FD_RECRUITMENT_WRITE_{s.upper()}", "0") == "1"
-            ],
-        }
-        return I.create(_conn(), job_id, resume_ref, answers, ctx=ctx)
+        return I.create(_conn(), job_id, resume_ref, answers, ctx=_ctx())
 
     return _wrap(go)
 
@@ -221,11 +211,33 @@ def cancel_application_intent(intent_id: str) -> dict[str, Any]:
 
 
 def _ctx() -> dict[str, Any]:
-    """服务端上下文：不信任模型注入，与 create_application_intent 同源。"""
+    """服务端上下文：不信任模型注入，与 create_application_intent 同源。
+
+    §8.7：device_id 未显式配置时取该用户最近活动的未撤销设备；设备在线
+    优先看 env 覆盖，否则看 devices.last_seen_at 是否在 180 秒内。
+    """
+    user_id = os.environ.get("FD_RECRUITMENT_USER_ID", "local")
+    device_id = os.environ.get("FD_RECRUITMENT_DEVICE_ID") or None
+    last_seen = None
+    if not device_id:
+        active = store.get_active_device(_conn(), user_id)
+        if active:
+            device_id = active["device_id"]
+            last_seen = active.get("last_seen_at")
+    online_env = os.environ.get("FD_RECRUITMENT_DEVICE_ONLINE")
+    if online_env is None and last_seen:
+        try:
+            from datetime import datetime as _dt, timezone as _tz
+            seen = _dt.fromisoformat(last_seen.replace("Z", "+00:00")).astimezone(_tz.utc)
+            online = (_dt.now(_tz.utc) - seen).total_seconds() <= 180
+        except Exception:
+            online = False
+    else:
+        online = (online_env or "0") == "1"
     return {
-        "user_id": os.environ.get("FD_RECRUITMENT_USER_ID", "local"),
-        "device_id": os.environ.get("FD_RECRUITMENT_DEVICE_ID") or None,
-        "device_online": os.environ.get("FD_RECRUITMENT_DEVICE_ONLINE", "0") == "1",
+        "user_id": user_id,
+        "device_id": device_id,
+        "device_online": online,
         "write_enabled": os.environ.get("FD_RECRUITMENT_WRITE_ENABLED", "0") == "1",
         "sources_enabled": [
             s for s in I.WRITE_SOURCES
@@ -237,12 +249,24 @@ def _ctx() -> dict[str, Any]:
 def verify_device_token(token: str, device_id: str | None = None) -> dict[str, Any] | None:
     """桥设备鉴权：Bearer token 只以 sha256(token+pepper) 比对，绝不落明文。
 
-    shortcut: 设备注册表由 §1.3 的 pair 端点落库；本端点从环境读已注册设备的
-    hash（FD_RECRUITMENT_DEVICE_TOKEN_HASH / _PEPPER / _DEVICE_ID），未配则拒绝。
+    §8.7：优先查 devices 注册表（pair 端点落库），保留 env hash 兼容旧部署。
     """
+    if not token:
+        return None
+    db_device = None
+    try:
+        db_device = store.find_device_by_token(_conn(), token, _pepper())
+    except Exception:
+        db_device = None
+    if db_device is not None:
+        if device_id and device_id != db_device["device_id"]:
+            return None
+        user_id = db_device["user_id"]
+        store.touch_device(_conn(), db_device["device_id"])
+        return {"device_id": db_device["device_id"], "user_id": user_id}
     pepper = os.environ.get("FD_RECRUITMENT_DEVICE_TOKEN_PEPPER", "")
     expected = os.environ.get("FD_RECRUITMENT_DEVICE_TOKEN_HASH", "")
-    if not token or not expected:
+    if not expected:
         return None
     digest = hashlib.sha256((token + pepper).encode("utf-8")).hexdigest()
     if not hmac.compare_digest(digest, expected):
@@ -261,6 +285,53 @@ def _bridge_conn():
 def _pepper() -> str:
     """设备 token 加盐。缺省空（开发）；生产应设置 FD_RECRUITMENT_DEVICE_PEPPER。"""
     return os.environ.get("FD_RECRUITMENT_DEVICE_PEPPER", "")
+
+
+_OUTCOME_TO_STATE = {
+    "submitted": "succeeded",
+    "already_applied": "succeeded",
+    "blocked": "failed",
+    "failed": "failed",
+    "unknown": "unknown",
+}
+
+
+def _result_state(outcome: str | None) -> str:
+    """执行器 outcome -> 云端终态。任何未知串按 unknown 处理，绝不当作成功。"""
+    return _OUTCOME_TO_STATE.get(outcome or "", "unknown")
+
+
+def _append_result_event(conn, intent: dict, result: dict, state: str) -> str:
+    """§8.7：把一次执行结果落成 application_events 行（带 intent_id + evidence_hash）。"""
+    outcome = result.get("outcome") or "unknown"
+    evidence = json.dumps({
+        "intent_id": intent["id"],
+        "outcome": outcome,
+        "error_code": result.get("error_code"),
+        "source_tool": result.get("source_tool"),
+        "source_tool_version": result.get("source_tool_version"),
+        "evidence_hash": result.get("evidence_hash"),
+    }, sort_keys=True, ensure_ascii=False)
+    carried_hash = result.get("evidence_hash")
+    evidence_hash = carried_hash or recompute_evidence_hash(evidence)
+    now = datetime.now(timezone.utc).isoformat()
+    event = {
+        "job_id": intent["job_id"],
+        "source": intent["source"],
+        "stage": "applied",
+        "occurred_at": result.get("executed_at") or now,
+        "recorded_at": now,
+        "created_at": now,
+        "evidence": evidence,
+        "evidence_hash": evidence_hash,
+        "outcome": outcome if outcome in M.OUTCOMES else "unknown",
+        "source_tool": result.get("source_tool", ""),
+        "source_tool_version": result.get("source_tool_version", ""),
+        "executed_at": result.get("executed_at", ""),
+        "verification_required": state == "unknown",
+        "intent_id": intent["id"],
+    }
+    return store.append_event(conn, event)
 
 
 def build_mcp():
@@ -287,8 +358,13 @@ async def _pair_device_route(request):
     except M.ValidationError as e:
         return JSONResponse({"status": "rejected", "code": "invalid_payload",
                              "detail": str(e)}, status_code=400)
+    # §8.7：bridge `pair` 只带 code；user_id 由配对码本身绑定，不从执行器信任。
+    user_id = payload.user_id or store.get_pairing_code_user(_conn(), payload.code)
+    if not user_id:
+        return JSONResponse({"status": "rejected", "code": "pairing_code_invalid"},
+                            status_code=404)
     try:
-        result = store.pair_device(_conn(), payload.code, payload.user_id, _pepper())
+        result = store.pair_device(_conn(), payload.code, user_id, _pepper())
     except Exception as e:
         return JSONResponse({"status": "rejected", "code": "internal_error",
                              "detail": str(e)}, status_code=500)
@@ -422,6 +498,143 @@ def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) ->
         status = 200 if result.get("status") == "ok" else 400
         return JSONResponse(result, status_code=status)
 
+    def _bearer(request):
+        auth = request.headers.get("authorization", "")
+        return auth[7:] if auth.lower().startswith("bearer ") else ""
+
+    async def bridge_status(request: Request):
+        """GET /v1/bridge/status — 设备在线/来源/今日计数（bridge status 用）。"""
+        token = _bearer(request)
+        device = verify_device_token(token)
+        if device is None:
+            return JSONResponse({"status": "rejected", "code": "device_revoked"},
+                                status_code=401)
+        c = _bridge_conn()
+        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0,
+                                                   microsecond=0).isoformat()
+        count = store.count_intents(c, device["user_id"], today)
+        return JSONResponse({
+            "status": "ok", "online": True, "device_id": device["device_id"],
+            "sources": [s for s in I.WRITE_SOURCES
+                        if os.environ.get(f"FD_RECRUITMENT_WRITE_{s.upper()}", "0") == "1"],
+            "today_count": count,
+            "last_heartbeat": datetime.now(timezone.utc).isoformat(),
+        })
+
+    async def intent_heartbeat(request: Request):
+        """POST /v1/bridge/intents/{id}/heartbeat — 15 秒续租；过期即 409。"""
+        token = _bearer(request)
+        device = verify_device_token(token)
+        if device is None:
+            return JSONResponse({"status": "rejected", "code": "device_revoked"},
+                                status_code=401)
+        intent_id = request.path_params.get("intent_id")
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        lease_id = (body or {}).get("lease_id")
+        if not isinstance(lease_id, str) or not lease_id:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "lease_id required"}, status_code=400)
+        c = _bridge_conn()
+        intent = store.get_intent(c, intent_id, device["user_id"])
+        if intent is None:
+            return JSONResponse({"status": "rejected", "code": "intent_not_found"},
+                                status_code=404)
+        if intent.get("device_id") and intent["device_id"] != device["device_id"]:
+            return JSONResponse({"status": "rejected", "code": "device_mismatch"},
+                                status_code=403)
+        ctx = {"user_id": device["user_id"], "device_id": device["device_id"]}
+        result = I.heartbeat(c, intent_id, lease_id, ctx=ctx)
+        if result.get("status") != "ok":
+            return JSONResponse(result, status_code=409)
+        store.touch_device(c, device["device_id"])
+        return JSONResponse(result)
+
+    async def intent_result(request: Request):
+        """POST /v1/bridge/intents/{id}/result — 回传一次执行结果并落账。
+
+        幂等：终态再回传返回 already_recorded，不覆盖；租约不匹配返回 409。
+        """
+        token = _bearer(request)
+        device = verify_device_token(token)
+        if device is None:
+            return JSONResponse({"status": "rejected", "code": "device_revoked"},
+                                status_code=401)
+        intent_id = request.path_params.get("intent_id")
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "invalid JSON"}, status_code=400)
+        result = body.get("result") if isinstance(body, dict) and isinstance(body.get("result"), dict) else body
+        if not isinstance(result, dict) or not result.get("outcome"):
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "outcome required"}, status_code=400)
+        c = _bridge_conn()
+        intent = store.get_intent(c, intent_id, device["user_id"])
+        if intent is None:
+            return JSONResponse({"status": "rejected", "code": "intent_not_found"},
+                                status_code=404)
+        if intent.get("device_id") and intent["device_id"] != device["device_id"]:
+            return JSONResponse({"status": "rejected", "code": "device_mismatch"},
+                                status_code=403)
+        if intent.get("state") in I.TERMINAL_STATES:
+            return JSONResponse({"status": "already_recorded", "intent_id": intent_id,
+                                 "state": intent["state"]})
+        if result.get("lease_id") != intent.get("lease_id"):
+            return JSONResponse({"status": "rejected", "code": "lease_expired"},
+                                status_code=409)
+        target = _result_state(result.get("outcome"))
+        ctx = {"user_id": device["user_id"], "device_id": device["device_id"]}
+        # claim 后执行器可能没显式 start；回传时补齐 claimed→running。
+        if intent["state"] == "claimed":
+            started = I.start(c, intent_id, ctx=ctx)
+            if started.get("status") != "ok":
+                return JSONResponse(started, status_code=409)
+        finished = I.finish(c, intent_id, target, ctx=ctx, result=result)
+        if finished.get("status") != "ok":
+            return JSONResponse(finished, status_code=409)
+        try:
+            event_id = _append_result_event(c, intent, result, target)
+        except Exception as e:
+            return JSONResponse({"status": "rejected", "code": "event_write_failed",
+                                 "detail": str(e)}, status_code=500)
+        store.touch_device(c, device["device_id"])
+        return JSONResponse({"status": "ok", "intent_id": intent_id,
+                             "state": target, "result": result,
+                             "event_id": event_id})
+
+    async def create_intent_route(request: Request):
+        """POST /v1/application-intents — 确认页创建意图（非 MCP 面）。"""
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"status": "rejected", "code": "invalid_payload",
+                                 "detail": "invalid JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"status": "rejected", "code": "invalid_payload"},
+                                status_code=400)
+        try:
+            result = create_application_intent(
+                body.get("job_id"), body.get("resume_ref"), body.get("answers"))
+        except Exception as e:
+            return JSONResponse({"status": "rejected", "code": "internal_error",
+                                 "detail": str(e)}, status_code=500)
+        status = 200 if result.get("status") == "ok" else 400
+        return JSONResponse(result, status_code=status)
+
+    async def get_intent_route(request: Request):
+        intent_id = request.path_params["intent_id"]
+        result = get_application_intent(intent_id)
+        return JSONResponse(result, status_code=200 if result.get("status") == "ok" else 404)
+
+    async def cancel_intent_route(request: Request):
+        intent_id = request.path_params["intent_id"]
+        result = cancel_application_intent(intent_id)
+        return JSONResponse(result, status_code=200 if result.get("status") == "ok" else 409)
+
     app.router.routes.append(Route("/health", health, methods=["GET"]))
     app.router.routes.append(Route("/v1/bridge/pairing-codes", create_pairing_code, methods=["POST"]))
     app.router.routes.append(
@@ -431,6 +644,17 @@ def main(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) ->
               confirm_application_intent, methods=["POST"]))
     app.router.routes.append(Route("/v1/bridge/pair", _pair_device_route, methods=["POST"]))
     app.router.routes.append(Route("/v1/bridge/revoke", _revoke_device_route, methods=["POST"]))
+    app.router.routes.append(Route("/v1/bridge/status", bridge_status, methods=["GET"]))
+    app.router.routes.append(
+        Route("/v1/bridge/intents/{intent_id}/heartbeat", intent_heartbeat, methods=["POST"]))
+    app.router.routes.append(
+        Route("/v1/bridge/intents/{intent_id}/result", intent_result, methods=["POST"]))
+    app.router.routes.append(
+        Route("/v1/application-intents", create_intent_route, methods=["POST"]))
+    app.router.routes.append(
+        Route("/v1/application-intents/{intent_id}", get_intent_route, methods=["GET"]))
+    app.router.routes.append(
+        Route("/v1/application-intents/{intent_id}/cancel", cancel_intent_route, methods=["POST"]))
     import uvicorn
     uvicorn.run(app, host=host, port=port, log_level="info")
 

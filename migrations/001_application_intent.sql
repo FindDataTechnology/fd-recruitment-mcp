@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS application_intent (
     device_id           UUID,
     source              TEXT NOT NULL,
     job_id              TEXT NOT NULL,
+    security_id         TEXT,
     resume_ref_hash     TEXT NOT NULL,
     answers_hash        TEXT NOT NULL,
     payload_hash        TEXT NOT NULL,

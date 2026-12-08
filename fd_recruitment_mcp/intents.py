@@ -60,12 +60,15 @@ def create(conn, job_id: str, resume_ref: str, answers: dict | None = None,
     now = datetime.now(timezone.utc)
     resume_ref_hash = _hash(resume_ref)
     answers_hash = _hash(answers or {})
+    security_id = job.get("security_id") or job.get("source_security_id")
     payload = {
         "job_id": job_id,
         "source": source,
         "resume_ref_hash": resume_ref_hash,
         "answers_hash": answers_hash,
     }
+    if security_id:
+        payload["security_id"] = security_id
     payload_hash = _hash(payload)
 
     # 幂等优先于限流：同一岗位+简历重复创建返回既有意图，不消耗配额。
@@ -91,6 +94,7 @@ def create(conn, job_id: str, resume_ref: str, answers: dict | None = None,
         "title": job.get("title"),
         "company_display_name": job.get("company_display_name"),
         "source": source,
+        "security_id": security_id,
         "resume_ref": resume_ref,
         "answers_hash": answers_hash,
         # 只给字段名，不回传答案原文（答案只存在确认页一次性请求与执行器内存）。
@@ -102,6 +106,7 @@ def create(conn, job_id: str, resume_ref: str, answers: dict | None = None,
         "device_id": ctx["device_id"],
         "source": source,
         "job_id": job_id,
+        "security_id": security_id,
         "resume_ref_hash": resume_ref_hash,
         "answers_hash": answers_hash,
         "payload_hash": payload_hash,
@@ -137,7 +142,13 @@ def _view(intent: dict) -> dict[str, Any]:
         "payload_hash": intent["payload_hash"],
         "error_code": intent.get("error_code"),
         "result": json.loads(intent["result"]) if intent.get("result") else None,
+        "attempts": intent.get("attempts", 0),
+        "outcome": intent.get("outcome"),
+        "evidence_hash": intent.get("evidence_hash"),
         "created_at": intent["created_at"],
+        "confirmed_at": intent.get("confirmed_at"),
+        "claimed_at": intent.get("claimed_at"),
+        "finished_at": intent.get("finished_at"),
     }
 
 
@@ -193,7 +204,8 @@ def _reject_transition(current: str, target: str) -> dict[str, Any]:
 
 def transition(conn, intent_id: str, target: str, *, ctx: dict[str, Any],
                from_state: str | None = None, lease_id: str | None = None,
-               result: dict | None = None, confirmation_jti: str | None = None) -> dict[str, Any]:
+               result: dict | None = None, confirmation_jti: str | None = None,
+               outcome: str | None = None, evidence_hash: str | None = None) -> dict[str, Any]:
     """守卫式状态迁移；非法迁移返回 invalid_transition，不抛异常。"""
     intent = store.get_intent(conn, intent_id, ctx["user_id"])
     if intent is None:
@@ -208,7 +220,8 @@ def transition(conn, intent_id: str, target: str, *, ctx: dict[str, Any],
                                        (_now() + timedelta(seconds=LEASE_TTL_SEC)).isoformat()
                                        if lease_id is not None else None),
                                    result=result_json, confirmation_jti=confirmation_jti,
-                                   error_code=error_code):
+                                   error_code=error_code, outcome=outcome,
+                                   evidence_hash=evidence_hash):
         return _reject_transition(current, target)
     return {"status": "ok", "intent_id": intent_id, "state": target}
 
@@ -240,6 +253,8 @@ def confirm(conn, intent_id: str, payload_hash: str, *, ctx: dict[str, Any],
         "resume_ref_hash": intent["resume_ref_hash"],
         "answers_hash": intent["answers_hash"],
     }
+    if intent.get("security_id"):
+        payload["security_id"] = intent["security_id"]
     if not transition(conn, intent_id, "queued", ctx=ctx, from_state="awaiting_confirmation",
                       confirmation_jti=jti):
         return _reject_transition("awaiting_confirmation", "queued")
@@ -287,6 +302,8 @@ def claim_next(conn, *, ctx: dict[str, Any]) -> dict[str, Any]:
         "resume_ref_hash": intent["resume_ref_hash"],
         "answers_hash": intent["answers_hash"],
     }
+    if intent.get("security_id"):
+        payload["security_id"] = intent["security_id"]
     payload_hash = C._payload_hash(payload)
     token = C.issue_token(
         C.secret_from_env(), intent["id"], intent["user_id"], device_id,
@@ -300,6 +317,7 @@ def claim_next(conn, *, ctx: dict[str, Any]) -> dict[str, Any]:
         "user_id": intent["user_id"],
         "source": intent["source"],
         "job_id": intent["job_id"],
+        "security_id": intent.get("security_id"),
         "payload": payload,
         "payload_hash": payload_hash,
         "confirmation_token": token,
@@ -316,10 +334,17 @@ def start(conn, intent_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
 
 def finish(conn, intent_id: str, outcome: str, *, ctx: dict[str, Any],
            result: dict | None = None) -> dict[str, Any]:
-    """running → 终态；unknown 也是终态，永不自动回 queued。"""
+    """running → 终态；unknown 也是终态，永不自动回 queued。
+
+    §8.7：把执行器的 outcome / evidence_hash 一并落到 application_intent。
+    """
     if outcome not in ("succeeded", "failed", "unknown"):
         return _reject_transition("running", outcome)
-    return transition(conn, intent_id, outcome, ctx=ctx, from_state="running", result=result)
+    exec_outcome = (result or {}).get("outcome")
+    evidence_hash = (result or {}).get("evidence_hash")
+    return transition(conn, intent_id, outcome, ctx=ctx, from_state="running",
+                      result=result, outcome=exec_outcome,
+                      evidence_hash=evidence_hash)
 
 
 def heartbeat(conn, intent_id: str, lease_id: str, *, ctx: dict[str, Any]) -> dict[str, Any]:
