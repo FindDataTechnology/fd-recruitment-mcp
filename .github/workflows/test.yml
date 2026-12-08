@@ -17,4 +17,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e '.[mcp,dev]'
+      # §8.7 回归：同一岗位二次投递必须被拒（already_applied / duplicate_intent）
+      - name: regression - second apply to same job rejected
+        run: pytest tests/test_regression_second_apply.py -q
       - run: pytest tests/ -q
