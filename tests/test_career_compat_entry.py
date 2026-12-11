@@ -134,6 +134,31 @@ def test_salary_alternate_formats_kept_verbatim(salary):
     assert job["salary_min"] is None and job["salary_max"] is None
 
 
+def test_salary_negotiable_is_null_not_estimated():
+    """1.1 归一化裁决：薪资「面议」= 未知 → salary_text 也置 null，不写 0、不估算。
+
+    判据源：proposal.md「归一化最小集」——salary_text（"面议"→null，不写 0、不估算）。
+    只置 salary_min/max 为 null 而把「面议」留在 salary_text，等于把未知伪装成已知。
+    """
+    text = """资深后端工程师
+面议
+上海·浦东新区
+5-10年
+本科
+云帆科技
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["salary_text"] is None, "面议是未知，不得把「面议」当薪资文本保留"
+    assert job["salary_min"] is None and job["salary_max"] is None
+    for field in ("title", "company_display_name", "location", "description"):
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+    M.JobPosting(**job)
+
+
 def test_ad_text_rejected_with_code_and_no_fake_job():
     """1.2 反例：广告文本 → 结构化错误（code + 提示），不产假岗位。"""
     res = C.extract_manual_paste(AD_TEXT)
@@ -202,3 +227,13 @@ def test_path_rejects_non_bool():
     """1.3 防御：输入必须是 bool，避免字符串 "false" 被当成真值。"""
     with pytest.raises(ValueError):
         P.suggest_path(has_platform_account="false", has_demonstrable_skills=False)
+
+
+# ── 验证记录（实施岗回合 · 2026-12-12 · 纯注释，不含断言）──────────────────
+# card: bl-career-wave1-compat-entry--1.1  kind=implement  gate=compat-tests-green
+# 基线: b1cd3d21e993872a20f4e6826d2fc68276251966  branch=integrate/recruitment-boss
+# 复跑: python3 -m pytest tests/test_career_compat_entry.py -q  → 15 passed
+# 红绿对照（三次注入后各自回退，回退后 git diff 为空）：
+#   去掉「面议→null」→ 仅 test_salary_negotiable_is_null_not_estimated 红（1 failed / 14 passed）
+#   company_anchor 强行 legal_entity → 5 failed；广告拒绝永远放行 → 2 failed
+# 本条只记证据，不参与任何用例；删除它不影响红绿。

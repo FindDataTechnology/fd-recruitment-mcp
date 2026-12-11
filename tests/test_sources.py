@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fd_recruitment_mcp import sources as S
@@ -9,9 +11,43 @@ from fd_recruitment_mcp import sources as S
 def test_load_sources_rejects_missing_legal_basis(tmp_path):
     bad = tmp_path / "sources.yaml"
     bad.write_text("- source: boss\n  mode: x\n  operator: system\n  status: available\n  auth: none\n", encoding="utf-8")
-    import pytest
     with pytest.raises(ValueError):
         S.load_sources(bad)
+
+
+def test_load_sources_reads_yaml_registry(tmp_path):
+    """正常路径：YAML 在场且 PyYAML 可用 → 按文件内容加载，而不是内置回退矩阵。"""
+    custom = tmp_path / "sources.yaml"
+    custom.write_text(
+        "- source: boss\n"
+        "  mode: manual_paste\n"
+        "  operator: system\n"
+        "  status: available\n"
+        "  auth: none\n"
+        '  legal_basis: "TMP-MARKER-读自 YAML"\n'
+        "  fields: [title]\n",
+        encoding="utf-8")
+    rows = S.load_sources(custom)
+    assert len(rows) == 1
+    assert rows[0].legal_basis == "TMP-MARKER-读自 YAML"
+    # 区分力：这个 legal_basis 不在内置矩阵里 ⇒ 拿到它只能是 YAML 解析成功
+    assert all(e["legal_basis"] != rows[0].legal_basis for e in S.DEFAULT_SOURCES)
+
+
+def test_load_sources_fails_closed_when_pyyaml_missing(monkeypatch):
+    """PyYAML 缺失 → RuntimeError(fail-closed)，绝不静默回退内置矩阵。"""
+    monkeypatch.setitem(sys.modules, "yaml", None)  # import yaml 触发 ImportError
+    with pytest.raises(RuntimeError, match="PyYAML is required"):
+        S.load_sources()
+
+
+def test_pyproject_declares_pyyaml_dependency():
+    """fail-closed 的前提：运行期依赖显式声明 pyyaml，不能靠 pytest[dev] 偶然传递。"""
+    import tomllib
+    root = Path(__file__).resolve().parents[1]
+    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    deps = data["project"]["dependencies"]
+    assert any(d.split(">=")[0].split("==")[0].strip().lower() == "pyyaml" for d in deps), deps
 
 
 def test_list_recruitment_sources_seven_modes():
