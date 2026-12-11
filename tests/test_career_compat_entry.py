@@ -115,6 +115,144 @@ def test_description_bullet_never_becomes_company():
     assert res["job"]["company_display_name"] is None, "正文条目不是公司名，宁缺不假"
 
 
+def test_company_block_below_description_does_not_hijack_company():
+    """1.1 真实版式：BOSS 桌面页把「公司信息」块放在职位描述下方。
+
+    「公司信息」是小节标题不是公司名；公司块在正文下方时，职位描述也不得被它顶掉。
+    """
+    text = """高级后端工程师
+20-40K·14薪
+深圳·南山区
+3-5年
+本科
+职位描述
+岗位职责：
+1. 负责招聘数据平台服务端研发；
+2. 支撑高并发检索服务。
+公司信息
+云帆科技有限公司
+互联网
+不需要融资
+100-499人
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] == "云帆科技有限公司", "「公司信息」是标题，不是公司名"
+    assert job["company_anchor"] == "legal_name", "拿到法律全称后锚应可核，不再 unresolved"
+    for field in CORE_FIELDS:
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+    assert job["description"].startswith("职位描述"), "正文不得被公司块顶掉"
+    assert "公司信息" not in job["description"]
+    assert "不需要融资" not in job["description"]
+    M.JobPosting(**job)
+
+
+def test_description_stops_before_company_block():
+    """1.1 真实版式：品牌名在正文上方、法律全称在公司块里 → 正文到块标题为止。"""
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+云帆科技
+职位描述
+1. 负责服务端研发。
+公司信息
+云帆科技有限公司
+互联网
+不需要融资
+100-499人
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] == "云帆科技有限公司", "公司块里的法律全称优先（锚可核）"
+    assert job["company_anchor"] == "legal_name"
+    for field in CORE_FIELDS:
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+    assert job["description"].startswith("职位描述"), "品牌名/元信息不属于职位描述"
+    assert "公司信息" not in job["description"]
+    assert "100-499人" not in job["description"], "公司块不得漏进职位描述"
+    M.JobPosting(**job)
+
+
+def test_company_block_brand_only_stays_unresolved():
+    """1.1 宁缺不假：公司块里只有品牌（无法律后缀）→ 取品牌名，锚仍 unresolved。"""
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+职位描述
+1. 负责服务端研发。
+公司信息
+星火数据
+互联网
+不需要融资
+100-499人
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] == "星火数据"
+    assert job["company_anchor"] == "unresolved", "品牌名不得推定法律主体"
+    assert "不需要融资" not in job["description"]
+    M.JobPosting(**job)
+
+
+def test_company_block_industry_word_never_becomes_company():
+    """1.1 宁缺不假：公司块里没有公司名时，行业词（「互联网」）不得冒充公司。"""
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+职位描述
+1. 负责服务端研发。
+公司信息
+互联网
+不需要融资
+100-499人
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["company_display_name"] is None, "行业词不是公司名，宁缺不假"
+
+
+def test_description_never_opens_with_meta_rows():
+    """1.1 宁缺不假：没有独立公司行时，薪资/地点/经验/学历行不得冒充职位描述开头。"""
+    text = """资深后端工程师
+30-60K
+上海·浦东新区
+5-10年
+本科
+1. 负责数据平台服务端研发
+任职要求
+1. 熟悉 Go 或 Java。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["description"].startswith("1. 负责数据平台服务端研发"), job["description"]
+    assert "30-60K" not in job["description"]
+    assert "5-10年" not in job["description"]
+
+
+def test_location_fallback_never_picks_section_heading():
+    """1.1 宁缺不假：正文小节标题（「职位描述」）不得被当成地点。"""
+    text = """数据分析师
+15-25K
+职位描述
+星火数据
+岗位职责
+1. 负责业务数据分析。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] is None, "小节标题不是地点"
+
+
 @pytest.mark.parametrize("meta_line", [
     "20-35K 深圳·南山区 3-5年 本科",
     "20-35K\t深圳·南山区\t3-5年\t本科",
@@ -335,4 +473,20 @@ def test_path_rejects_non_bool():
 #   三处全回退               → 11 failed / 18 passed
 # 更正：上一轮「回退 _pick_location → 5 failed」是把「三处全回退」的数字挂在了单处回退上；
 #   21 条用例时单回退 _pick_location 实为 1 failed，三处全回退才是 5 failed。
+# 本条只记证据，不参与任何用例；删除它不影响红绿。
+
+# ── 验证记录（career-wave1-compat-entry 1.1 实施岗回合 · 2026-12-12 · 纯注释）────
+# card: bl-career-wave1-compat-entry--1.1  kind=implement  gate=compat-tests-green
+# 基线: 18ff1bb9  branch=integrate/recruitment-boss
+# 复跑: python3 -m pytest tests/test_career_compat_entry.py -q  → 35 passed
+#       python3 -m pytest tests/test_career_compat_entry.py tests/test_sources.py -q → 61 passed
+# 修前红：同命令 → 6 failed / 29 passed（正是本轮新增的 6 条真实版式用例）
+# 红绿矩阵（/tmp 副本逐处回退，主线文件未动；恢复后 35 passed）：
+#   R1 公司块标题并入小节标题集 → 35 passed（不变量护栏，暂无独立判据：
+#      公司块位置已由 _company_block_start / _first_body_heading 显式排除）
+#   R2 正文从第一节标题起       → 1 failed  test_description_stops_before_company_block
+#   R3 地点兜底排除小节标题     → 1 failed  test_location_fallback_never_picks_section_heading
+#   R4 正文开头元信息行         → 1 failed  test_description_never_opens_with_meta_rows
+#   R5 行业词不当公司名         → 1 failed  test_company_block_industry_word_never_becomes_company
+#   R6 公司块下方时切断正文     → 3 failed  块下方两条 + 品牌块一条
 # 本条只记证据，不参与任何用例；删除它不影响红绿。

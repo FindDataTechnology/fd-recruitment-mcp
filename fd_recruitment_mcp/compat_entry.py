@@ -33,11 +33,14 @@ NOT_JOB_HINT = (
 # 页面顶部常见的站点名，不是职位名
 _PAGE_HEADERS = frozenset({"boss直聘", "boss 直聘", "职位详情", "职位描述", "岗位详情"})
 
-#: 正文小节标题（出现在公司名之后）
+#: 公司信息块标题：BOSS 桌面页在职位描述下方另起一块展示雇主 / 行业 / 融资 / 规模
+_COMPANY_BLOCK_HEADINGS = frozenset({"公司信息", "公司介绍", "公司简介", "公司详情"})
+
+#: 正文小节标题（出现在公司名之后）；公司块标题同样不是公司名
 _SECTION_HEADINGS = frozenset({
     "职位描述", "职位详情", "岗位职责", "工作内容", "任职要求", "职位要求", "岗位要求",
-    "岗位亮点", "公司介绍", "公司简介", "工作地址", "薪资范围", "福利待遇", "团队介绍",
-})
+    "岗位亮点", "工作地址", "薪资范围", "福利待遇", "团队介绍",
+}) | _COMPANY_BLOCK_HEADINGS
 
 #: 公司名常见词（只用来定位公司名所在行，不参与主体锚推定）
 _COMPANY_HINTS = (
@@ -79,6 +82,21 @@ _SALARY_ANY_RE = re.compile(r"\d+\s*[Kk千万元]|元\s*/?\s*天")
 #: 公司信息行：BOSS 详情页公司名下方「行业 · 融资阶段 · 规模」一行，不是公司名
 _COMPANY_META_RE = re.compile(r"(?:融资|天使轮|[A-E]\+?轮|已上市|人以上|\d+\s*[-–—~]\s*\d+\s*人)")
 _SCALE_LINE_RE = re.compile(r"^\d+\s*[-–—~]\s*\d+\s*人(?:以上)?$|^\d+人以上$")
+#: 融资阶段行（公司块里紧跟行业词）
+_STAGE_LINE_RE = re.compile(
+    r"^(?:不需要融资|未融资|天使轮|种子轮|[A-E]\+?轮|D轮及以上|已上市|战略融资)$"
+)
+#: 公司块里的行业词：公司名缺失时紧跟的行业行不得冒充公司（宁缺不假）
+_BLOCK_INDUSTRY_TOKENS = frozenset({
+    "互联网", "电子商务", "人工智能", "大数据", "云计算", "企业服务", "金融", "金融科技",
+    "教育培训", "教育", "医疗健康", "医疗", "游戏", "软件", "计算机软件", "硬件",
+    "制造业", "物流", "房地产", "文化传媒", "广告营销", "消费生活", "能源", "生物医药",
+    "半导体", "通信", "汽车", "招聘", "人力资源", "生活服务", "信息安全", "电子",
+})
+#: 法律主体后缀：判定公司块里的「公司名位」（锚状态仍由 resolve_company_anchor 定）
+_LEGAL_SUFFIX_RE = re.compile(
+    r"(?:有限公司|有限责任公司|股份有限公司|集团|事务所|研究院|工作室|中心|大学|厂)$"
+)
 
 
 def _lines(text: str) -> list[str]:
@@ -126,6 +144,7 @@ def _pick_location(meta: list[str], lines: list[str], company_idx: int | None) -
     # 公司名之上第一个纯中文短词就是地点位；公司名本身的品牌词在这条线之后，不会命中
     cands = [tok for tok in lines[1:company_idx]
              if re.fullmatch(r"[一-龥]{2,10}", tok)
+             and tok not in _SECTION_HEADINGS
              and not _is_tag_line(tok) and not _is_salary_line(tok)]
     return cands[0] if cands else None
 
@@ -140,7 +159,8 @@ def _is_company_meta_line(line: str) -> bool:
     return ("·" in compact or "・" in compact) and bool(_COMPANY_META_RE.search(compact))
 
 
-def _looks_like_company(line: str, following: str | None) -> bool:
+def _looks_like_company(line: str, following: str | None,
+                        *, allow_heading_below: bool = True) -> bool:
     """公司名行：短、无冒号/竖线，不是薪资/地点/标签/小节标题/公司信息行/正文句子。"""
     if not line or len(line) > 30:
         return False
@@ -158,8 +178,10 @@ def _looks_like_company(line: str, following: str | None) -> bool:
     # 公司信息行紧上方的那一行，就是版式里的公司名位（品牌名可能不含任何提示词）
     if following is not None and _is_company_meta_line(following):
         return True
-    # 紧邻正文小节标题的那一行，就是版式里的公司名位
-    return following is not None and following.rstrip("：:") in _SECTION_HEADINGS
+    # 紧邻正文小节标题的那一行，就是版式里的公司名位。
+    # 但公司块标题不是「公司名在其上方」的信号（那块的标题在上、名字在下）。
+    return allow_heading_below and following is not None \
+        and following.rstrip("：:") in _SECTION_HEADINGS
 
 
 def _pick_title(lines: list[str]) -> str | None:
@@ -170,10 +192,69 @@ def _pick_title(lines: list[str]) -> str | None:
     return None
 
 
+def _company_block_start(lines: list[str]) -> int | None:
+    """BOSS 桌面页的「公司信息」块标题行下标；没有该块返回 None。"""
+    for idx, line in enumerate(lines):
+        if idx == 0:
+            continue  # 首行是职位名
+        if line.rstrip("：:") in _COMPANY_BLOCK_HEADINGS:
+            return idx
+    return None
+
+
+def _has_scale_line_within(lines: list[str], idx: int, span: int = 3) -> bool:
+    return any(_SCALE_LINE_RE.match((ln or "").replace(" ", ""))
+               for ln in lines[idx + 1: idx + 1 + span])
+
+
+def _first_body_heading(lines: list[str], stop: int) -> int | None:
+    """正文第一处小节标题（公司块标题不算）：正文从这里开始，品牌名/元信息不进描述。"""
+    for idx in range(1, stop):
+        head = lines[idx].rstrip("：:")
+        if head in _SECTION_HEADINGS and head not in _COMPANY_BLOCK_HEADINGS:
+            return idx
+    return None
+
+
+def _pick_block_company(lines: list[str], block: int) -> tuple[str | None, int | None]:
+    """公司块里的公司名位：块标题下第一处像公司名的行。
+
+    BOSS 块内版式：公司名 / 行业 / 融资 / 规模。法律全称直接认；品牌名要其后
+    3 行内出现规模行才认（宁缺不假：行业词、融资行、规模行都不当公司名）。
+    """
+    for idx in range(block + 1, len(lines)):
+        line = lines[idx]
+        compact = (line or "").replace(" ", "")
+        if not compact or compact in _SECTION_HEADINGS:
+            continue
+        if _SCALE_LINE_RE.match(compact) or _STAGE_LINE_RE.match(compact):
+            continue
+        if _is_salary_line(line) or _is_tag_line(line) or _is_location_line(line):
+            continue
+        if compact in _BLOCK_INDUSTRY_TOKENS:
+            return None, None
+        if _LEGAL_SUFFIX_RE.search(compact):
+            return line, idx
+        if idx == block + 1 and _has_scale_line_within(lines, idx):
+            return line, idx
+        return None, None
+    return None, None
+
+
 def _pick_company(lines: list[str]) -> tuple[str | None, int | None]:
-    for idx in range(1, len(lines)):
+    block = _company_block_start(lines)
+    if block is not None:
+        # 公司块是页面对该雇主最权威的一处展示（通常是法律全称），块内取到就用它
+        name, idx = _pick_block_company(lines, block)
+        if name is not None:
+            return name, idx
+    upper_end = block if block is not None else len(lines)
+    for idx in range(1, upper_end):
         following = lines[idx + 1] if idx + 1 < len(lines) else None
-        if _looks_like_company(lines[idx], following):
+        block_below = following is not None \
+            and following.rstrip("：:") in _COMPANY_BLOCK_HEADINGS
+        if _looks_like_company(lines[idx], following,
+                               allow_heading_below=not block_below):
             return lines[idx], idx
     return None, None
 
@@ -245,14 +326,26 @@ def extract_manual_paste(text: str, *, source: str = "boss",
         salary_text = None  # 面议 = 未知，不写 0、不估算
     location = _pick_location(meta, lines, company_idx)
 
-    if company_idx is not None:
-        start = company_idx + 1
-        # 公司名下方可能紧跟一行「行业 · 融资 · 规模」，那行不属于职位描述
-        if start < len(lines) and _is_company_meta_line(lines[start]):
-            start += 1
+    block = _company_block_start(lines)
+    if block is not None and (company_idx is None or company_idx > block):
+        # 公司块在正文下方（公司名只在块里）：正文从第一节标题起、到块标题为止，
+        # 品牌名与元信息行都不进描述
+        desc_start = _first_body_heading(lines, block) or 1
+        desc_end = max(block, 1)
     else:
-        start = 1
-    desc_lines = lines[start:]
+        if company_idx is not None:
+            desc_start = company_idx + 1
+            # 公司名下方可能紧跟一行「行业 · 融资 · 规模」，那行不属于职位描述
+            if desc_start < len(lines) and _is_company_meta_line(lines[desc_start]):
+                desc_start += 1
+        else:
+            desc_start = 1
+        desc_end = block if (block is not None and block > desc_start) else len(lines)
+    desc_lines = lines[desc_start:desc_end]
+    # 版式元信息（薪资 / 地点 / 经验 / 学历）不是正文：正文从第一条真句子起
+    while desc_lines and (_is_salary_line(desc_lines[0]) or _is_tag_line(desc_lines[0])
+                          or _is_location_line(desc_lines[0])):
+        desc_lines.pop(0)
     description = "\n".join(desc_lines).strip() or None
 
     raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
