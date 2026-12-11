@@ -1,10 +1,24 @@
 # 任务：career-wave1-compat-entry
 
-- [ ] 1.1 manual_paste 抽取器正例：真实 BOSS 岗位页文本 → JobPosting 核心 5 字段非空（title/company_display_name/location/salary_text/description）；company_anchor 必须 unresolved — **verify**: pytest 新用例（fixtures/ 放一段脱敏真实文本）
-- [ ] 1.2 反例：广告文本 → 结构化错误（code + 提示），不产假岗位 — **verify**: pytest 新用例
-- [ ] 1.3 us-h-seeker-choose-path 建议函数：输入 {has_platform_account, has_demonstrable_skills} → 路径建议（兼容/自建/两者）+ 理由 — **verify**: pytest 三态
+- [x] 1.1 manual_paste 抽取器正例：真实 BOSS 岗位页文本 → JobPosting 核心 5 字段非空（title/company_display_name/location/salary_text/description）；company_anchor 必须 unresolved — **verify**: pytest 新用例（fixtures/ 放一段脱敏真实文本）
+  - 验证：`/opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q` → 10 passed。
+    `::test_manual_paste_real_boss_page_extracts_five_fields` 读 `fd_recruitment_mcp/fixtures/boss_job_page_paste.txt`
+    （真实版式：职位名/薪资/城市·区/经验/学历/公司/正文；品牌名「云帆科技」无法律后缀）→ 5 字段非空、
+    `company_anchor == "unresolved"`、`job_id == raw_hash`、`salary_min/max is None`，且 `M.JobPosting(**job)` 不抛错。
+    反证区分力：同文本跑旧的 `sources.extract_boss_paste`，company_display_name/location/salary_text 均为 None。
+  - 补充 `::test_manual_paste_compact_meta_line_extracts_five_fields`（「北京·朝阳区 | 5-10年 | 本科」压行版式），防只对单一样例过拟合。
+- [x] 1.2 反例：广告文本 → 结构化错误（code + 提示），不产假岗位 — **verify**: pytest 新用例
+  - 验证：`::test_ad_text_rejected_with_code_and_no_fake_job` → `status=rejected`、`code=not_a_job_posting`、
+    带 `hint`、无 `job` 键；`::test_plain_text_without_job_structure_rejected` 覆盖无结构闲聊文本同样被拒；`::test_legit_jd_with_marketing_words_not_rejected` 反向保护含「课程/免费」的真 JD 不被误杀。
+- [x] 1.3 us-h-seeker-choose-path 建议函数：输入 {has_platform_account, has_demonstrable_skills} → 路径建议（兼容/自建/两者）+ 理由 — **verify**: pytest 三态
+  - 验证：`fd_recruitment_mcp/paths.py::suggest_path`，三态 `::test_path_compat_when_account_only`
+    （compat，理由含「升级」= acc-h-path-1 的升级告知）、`::test_path_commitment_when_skills_only`（commitment）、
+    `::test_path_both_when_both`（both）；边界 `::test_path_none_still_returns_closed_value`、
+    防御 `::test_path_rejects_non_bool`。
 
 ## 注意
 
 - 筛选维度（experience/degree/scale/stage）不进 schema——通道层职责（b7 裁决 b）。
 - acc-a-search/acc-a-fetch 的通道侧判据物在 boss-agent-cli 仓，跨仓依赖记录在 proposal。
+- 未接线：`server._draft_from`（server.py:54-55）仍调 `sources.extract_boss_paste`；本 change 的
+  `compat_entry.extract_manual_paste` 是新增兼容入口函数，接到 MCP 工具面需改 server.py（本簇白名单外，未改）。
