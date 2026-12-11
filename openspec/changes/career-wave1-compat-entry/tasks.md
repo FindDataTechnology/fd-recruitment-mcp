@@ -71,3 +71,5 @@
 - acc-a-search/acc-a-fetch 的通道侧判据物在 boss-agent-cli 仓，跨仓依赖记录在 proposal。
 - 未接线：`server._draft_from`（server.py:54-55）仍调 `sources.extract_boss_paste`；本 change 的
   `compat_entry.extract_manual_paste` 是新增兼容入口函数，接到 MCP 工具面需改 server.py（本簇白名单外，未改）。
+
+- [ ] 5.1 审核打回四条重做（M1 站点头/标题错位、M2 公司块假名、M3 薪资空白切碎、M4 地点扫全文丢城市） — **verify**: 每条由 review-2026-12-12.md 的复现输入转成测试用例并绿；pytest 全绿；打回轮 review 重审 pass
