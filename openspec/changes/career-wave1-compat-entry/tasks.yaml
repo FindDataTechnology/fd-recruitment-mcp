@@ -1,0 +1,53 @@
+tasks:
+  - id: "1.1"
+    kind: implement
+    role: tide-implementer
+    change: career-wave1-compat-entry
+    files:
+      - fd_recruitment_mcp/compat_entry.py
+      - fd_recruitment_mcp/paths.py
+      - fd_recruitment_mcp/fixtures/boss_job_page_paste.txt
+      - tests/test_career_compat_entry.py
+    acceptance:
+      - id: compat-tests-green
+        kind: command-succeeds
+        command: python3 -m pytest tests/test_career_compat_entry.py -q
+    cls: codeable
+  - id: "2.1"
+    kind: implement
+    role: tide-implementer
+    change: career-wave1-compat-entry
+    needs: ["1.1"]
+    files:
+      - fd_recruitment_mcp/sources.py
+    acceptance:
+      - id: old-extractor-deprecated
+        kind: file-contains
+        target: fd_recruitment_mcp/sources.py
+        expect: compat_entry
+      - id: pytest-green
+        kind: command-succeeds
+        command: python3 -m pytest tests/test_career_compat_entry.py -q
+    cls: codeable
+  - id: "3.1"
+    kind: review
+    role: tide-reviewer
+    change: career-wave1-compat-entry
+    needs: ["2.1"]
+    files: []
+    acceptance:
+      - id: review-tests
+        kind: command-succeeds
+        command: python3 -m pytest tests/test_career_compat_entry.py -q
+    cls: codeable
+  - id: "4.1"
+    kind: verify
+    role: tide-verifier
+    change: career-wave1-compat-entry
+    needs: ["3.1"]
+    files: []
+    acceptance:
+      - id: verify-tests
+        kind: command-succeeds
+        command: python3 -m pytest tests/test_career_compat_entry.py -q
+    cls: codeable
