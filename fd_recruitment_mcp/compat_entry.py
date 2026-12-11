@@ -70,7 +70,9 @@ _SALARY_RE = re.compile(
     r"|面议|薪资面议|待遇面议"
     r")$"
 )
-_EXPERIENCE_RE = re.compile(r"^(?:经验)?\d+(?:-\d+)?年(?:以上)?$")
+_EXPERIENCE_RE = re.compile(
+    r"^(?:经验)?(?:\d+(?:-\d+)?年(?:以上|以内)?|不限)$|^(?:应届生?|在校/应届|在校生|实习|全职|兼职)$"
+)
 _LOCATION_RE = re.compile(r"^[\u4e00-\u9fa5]{2,12}(?:[·・][\u4e00-\u9fa5A-Za-z0-9]{1,12}){0,3}$")
 _SALARY_ANY_RE = re.compile(r"\d+\s*[Kk千万元]|元\s*/?\s*天")
 
@@ -84,10 +86,14 @@ def _lines(text: str) -> list[str]:
 
 
 def _segments(lines: Iterable[str]) -> list[str]:
-    """把「北京·朝阳区 | 5-10年 | 本科」这类压行按竖线拆成元信息片段。"""
+    """把「北京·朝阳区 | 5-10年 | 本科」这类压行拆成元信息片段。
+
+    浏览器复制出来的元信息行分隔符不固定（竖线 / 制表符 / 空格都有），
+    按「竖线或任意空白串」拆，避免整行都匹配不上而丢掉地点与薪资。
+    """
     out: list[str] = []
     for line in lines:
-        for seg in re.split(r"[|｜]", line):
+        for seg in re.split(r"[|｜\s]+", line):
             seg = seg.strip()
             if seg:
                 out.append(seg)
@@ -110,6 +116,18 @@ def _is_location_line(token: str) -> bool:
     if not _LOCATION_RE.match(token) or len(token) > 30:
         return False
     return "·" in token or "・" in token or token.endswith(("市", "区", "县"))
+
+
+def _pick_location(meta: list[str], lines: list[str], company_idx: int | None) -> str | None:
+    """Boss 有区时给「城市·区」；无区时只给城市（「北京」），此时版式里没有分隔符可依。"""
+    loc = next((tok for tok in meta if _is_location_line(tok)), None)
+    if loc is not None or company_idx is None:
+        return loc
+    # 公司名之上第一个纯中文短词就是地点位；公司名本身的品牌词在这条线之后，不会命中
+    cands = [tok for tok in lines[1:company_idx]
+             if re.fullmatch(r"[一-龥]{2,10}", tok)
+             and not _is_tag_line(tok) and not _is_salary_line(tok)]
+    return cands[0] if cands else None
 
 
 def _is_company_meta_line(line: str) -> bool:
@@ -225,7 +243,7 @@ def extract_manual_paste(text: str, *, source: str = "boss",
     salary_text = next((tok for tok in meta if _is_salary_line(tok)), None)
     if salary_text and "面议" in salary_text:
         salary_text = None  # 面议 = 未知，不写 0、不估算
-    location = next((tok for tok in meta if _is_location_line(tok)), None)
+    location = _pick_location(meta, lines, company_idx)
 
     if company_idx is not None:
         start = company_idx + 1

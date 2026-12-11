@@ -13,6 +13,19 @@
     红：`python3 -m pytest tests/test_career_compat_entry.py -q` → **4 failed, 10 passed**；
     绿：同命令 → **14 passed in 0.08s**。新增 `::test_company_meta_line_after_brand_does_not_hijack_company`、
     `::test_description_bullet_never_becomes_company`、`::test_salary_alternate_formats_kept_verbatim[15K-25K|20-35万/年]`。
+  - 复跑补强（2026-12-12 三轮，判据先证会在真实数据上触发）：拿 17 种真实复制形态压测，发现两类真缺陷——
+    (a) 元信息行用**空格/制表符**连接（「20-35K 深圳·南山区 3-5年 本科」）或整页压成一行时，
+    `_segments` 只按竖线拆 → location/salary_text 双双为 None，5 字段判据会红（真实复制形态，非构造）；
+    (b) BOSS 无区时地点只写城市（「北京」），`_is_location_line` 要求 `·` 或「市/区/县」结尾 → location 被丢。
+    修：`compat_entry.py:96` 拆分符加任意空白串；`:121` `_pick_location` 增加「公司名之上纯中文短词」兜底。
+    该兜底首版会把「经验不限」「实习」当城市（宁缺不假被破坏，真实数据自测发现），故 `:73` 扩 `_EXPERIENCE_RE`
+    认 `经验不限/应届/在校/实习/全职/兼职/以上|以内`，并加 `::test_location_fallback_never_invents_a_location` 三条参数守护。
+    红：回退 `_pick_location` → `::test_whitespace_joined_meta_line_extracts_fields[2]`
+    + `::test_city_only_location_not_dropped` 共 **5 failed**；再回退 `_EXPERIENCE_RE` → 该守护用例 **2 failed**。
+    绿：`python3 -m pytest tests/test_career_compat_entry.py -q` → **21 passed**；
+    操作岗判据 `... tests/test_career_compat_entry.py tests/test_sources.py -q` → **47 passed**。
+    新增用例：`::test_whitespace_joined_meta_line_extracts_fields[2]`、`::test_city_only_location_not_dropped`、
+    `::test_location_fallback_never_invents_a_location[3]`。改动仅 2 文件（白名单内），`git diff --check` rc=0。
 - [x] 1.2 反例：广告文本 → 结构化错误（code + 提示），不产假岗位 — **verify**: pytest 新用例
   - 验证：`::test_ad_text_rejected_with_code_and_no_fake_job` → `status=rejected`、`code=not_a_job_posting`、
     带 `hint`、无 `job` 键；`::test_plain_text_without_job_structure_rejected` 覆盖无结构闲聊文本同样被拒；`::test_legit_jd_with_marketing_words_not_rejected` 反向保护含「课程/免费」的真 JD 不被误杀。

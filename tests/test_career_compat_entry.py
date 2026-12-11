@@ -115,6 +115,90 @@ def test_description_bullet_never_becomes_company():
     assert res["job"]["company_display_name"] is None, "正文条目不是公司名，宁缺不假"
 
 
+@pytest.mark.parametrize("meta_line", [
+    "20-35K 深圳·南山区 3-5年 本科",
+    "20-35K\t深圳·南山区\t3-5年\t本科",
+])
+def test_whitespace_joined_meta_line_extracts_fields(meta_line):
+    """1.1 真实复制形态：元信息行用空格/制表符连接（而非竖线）时不得丢字段。"""
+    text = f"""资深后端工程师
+{meta_line}
+云帆科技
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["salary_text"] == "20-35K"
+    assert job["location"] == "深圳·南山区"
+    M.JobPosting(**job)
+
+
+def test_city_only_location_not_dropped():
+    """1.1 真实形态：BOSS 上无区时地点只显示城市（「北京」），不得当不存在丢掉。"""
+    text = """数据分析师
+15-25K
+北京
+1-3年
+本科
+星火数据
+岗位职责
+1. 负责业务数据分析。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["location"] == "北京"
+    for field in CORE_FIELDS:
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+    M.JobPosting(**job)
+
+
+@pytest.mark.parametrize("tag", ["经验不限", "大专", "实习"])
+def test_location_fallback_never_invents_a_location(tag):
+    """1.1 宁缺不假：文本里没有城市时，标签行不得被当成地点。"""
+    text = f"""数据分析师
+15-25K
+{tag}
+星火数据
+岗位职责
+1. 负责业务数据分析。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] is None, f"{tag!r} 不是地点"
+
+
+@pytest.mark.parametrize("tag", [
+    "不限", "应届", "应届生", "在校/应届", "在校生", "全职", "兼职", "3年以内",
+])
+def test_experience_forms_never_become_location(tag):
+    """1.2 _EXPERIENCE_RE 新形态：无城市时不得冒充地点；有城市时标签也不得吃掉地点位。"""
+    without_city = f"""数据分析师
+15-25K
+{tag}
+星火数据
+岗位职责
+1. 负责业务数据分析。
+"""
+    res = C.extract_manual_paste(without_city)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] is None, f"{tag!r} 不是地点，宁缺不假"
+
+    with_city = f"""数据分析师
+15-25K
+北京
+{tag}
+星火数据
+岗位职责
+1. 负责业务数据分析。
+"""
+    res = C.extract_manual_paste(with_city)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] == "北京", f"{tag!r} 不得顶掉真实地点"
+
+
 @pytest.mark.parametrize("salary", ["15K-25K", "20-35万/年"])
 def test_salary_alternate_formats_kept_verbatim(salary):
     """1.1 补充：同一薪资语义的常见写法要认得出，且只留原文（不折算金额）。"""
@@ -231,9 +315,24 @@ def test_path_rejects_non_bool():
 
 # ── 验证记录（实施岗回合 · 2026-12-12 · 纯注释，不含断言）──────────────────
 # card: bl-career-wave1-compat-entry--1.1  kind=implement  gate=compat-tests-green
-# 基线: b1cd3d21e993872a20f4e6826d2fc68276251966  branch=integrate/recruitment-boss
-# 复跑: python3 -m pytest tests/test_career_compat_entry.py -q  → 15 passed
-# 红绿对照（三次注入后各自回退，回退后 git diff 为空）：
-#   去掉「面议→null」→ 仅 test_salary_negotiable_is_null_not_estimated 红（1 failed / 14 passed）
-#   company_anchor 强行 legal_entity → 5 failed；广告拒绝永远放行 → 2 failed
+# 基线: 7d1d4d4e8f5360aa96ca5286408adb1404860f27  branch=integrate/recruitment-boss
+# 复跑: python3 -m pytest tests/test_career_compat_entry.py -q  → 21 passed
+#       + tests/test_sources.py → 47 passed（操作岗判据）
+# 红绿对照（各自注入后回退，回退后 git diff 为空）：
+#   company_display_name 恒 None → 4 failed
+#   「面议→null」→ 仅 test_salary_negotiable_is_null_not_estimated 红
+# 本条只记证据，不参与任何用例；删除它不影响红绿。
+
+# ── 验证记录（career-compat-paste-fixes 实施岗回合 · 2026-12-12 · 纯注释）────
+# card: bl-career-compat-paste-fixes  kind=implement  gate=compat-tests-green
+# 基线: 7d1d4d4e8f5360aa96ca5286408adb1404860f27  branch=integrate/recruitment-boss
+# 复跑: python3 -m pytest tests/test_career_compat_entry.py -q  → 29 passed
+#       python3 -m pytest tests/test_career_compat_entry.py tests/test_sources.py -q → 55 passed
+# 红绿矩阵（在 /tmp 副本里逐处回退补丁，主线文件未动；恢复后 29 passed）：
+#   单回退 _EXPERIENCE_RE    → 7 failed（新形态守护 5 + 旧兜底守护 2）
+#   单回退 _segments 分隔符   → 2 failed（空格 / 制表符两参数）
+#   单回退 _pick_location    → 9 failed（只写城市 1 + 新形态 with_city 断言 8）
+#   三处全回退               → 11 failed / 18 passed
+# 更正：上一轮「回退 _pick_location → 5 failed」是把「三处全回退」的数字挂在了单处回退上；
+#   21 条用例时单回退 _pick_location 实为 1 failed，三处全回退才是 5 failed。
 # 本条只记证据，不参与任何用例；删除它不影响红绿。
