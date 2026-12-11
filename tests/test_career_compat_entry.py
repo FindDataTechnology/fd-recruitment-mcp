@@ -75,6 +75,65 @@ def test_manual_paste_compact_meta_line_extracts_five_fields():
     M.JobPosting(**job)
 
 
+def test_company_meta_line_after_brand_does_not_hijack_company():
+    """1.1 真实版式：品牌名无「科技/有限」等词时，紧随其后的「行业 · 融资 · 规模」行
+    不得被当成公司名，也不得漏进职位描述。"""
+    text = """资深后端工程师
+30-60K·15薪
+上海·浦东新区
+5-10年
+本科
+云帆
+互联网 · 不需要融资 · 100-499人
+职位描述
+1. 负责推荐系统服务端研发；
+2. 支撑高并发在线服务。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] == "云帆", "公司信息行不得冒充公司名"
+    assert job["company_anchor"] == "unresolved"
+    assert job["description"].startswith("职位描述"), "公司信息行不得漏进正文"
+    assert "不需要融资" not in job["description"]
+    M.JobPosting(**job)
+
+
+def test_description_bullet_never_becomes_company():
+    """1.1 宁缺不假：粘贴里没有独立公司行时，正文条目不得被当成公司名。"""
+    text = """资深后端工程师
+30-60K
+上海·浦东新区
+5-10年
+本科
+1. 负责数据平台服务端研发
+任职要求
+1. 熟悉 Go 或 Java。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["company_display_name"] is None, "正文条目不是公司名，宁缺不假"
+
+
+@pytest.mark.parametrize("salary", ["15K-25K", "20-35万/年"])
+def test_salary_alternate_formats_kept_verbatim(salary):
+    """1.1 补充：同一薪资语义的常见写法要认得出，且只留原文（不折算金额）。"""
+    text = f"""资深后端工程师
+{salary}
+上海·浦东新区
+5-10年
+本科
+云帆科技
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["salary_text"] == salary
+    assert job["salary_min"] is None and job["salary_max"] is None
+
+
 def test_ad_text_rejected_with_code_and_no_fake_job():
     """1.2 反例：广告文本 → 结构化错误（code + 提示），不产假岗位。"""
     res = C.extract_manual_paste(AD_TEXT)

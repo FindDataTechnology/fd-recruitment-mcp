@@ -10,6 +10,7 @@
 
 边界：不接平台、不登录、不爬、不批量；只解析用户自己粘贴的这一条。薪资只保留原文
 （`salary_text`），`salary_min/max` 一律 null——单位 K/元/天 各异，推错比留空更坏。
+公司名只从版式位置取：「行业 · 融资 · 规模」行与正文句子不当公司名（宁缺不假）。
 """
 from __future__ import annotations
 
@@ -61,6 +62,8 @@ _EDUCATION = frozenset({
 _SALARY_RE = re.compile(
     r"^(?:"
     r"\d+(?:\.\d+)?\s*[-–—~]\s*\d+(?:\.\d+)?\s*(?:[Kk千万元])?(?:\s*[·・]\s*\d+薪)?"
+    r"|\d+(?:\.\d+)?\s*[Kk]\s*[-–—~]\s*\d+(?:\.\d+)?\s*[Kk](?:\s*[·・]\s*\d+薪)?"
+    r"|\d+(?:\.\d+)?\s*[-–—~]\s*\d+(?:\.\d+)?\s*万\s*/\s*(?:年|月)"
     r"|\d+(?:\.\d+)?\s*[Kk](?:\s*[·・]\s*\d+薪)?"
     r"|\d+(?:\.\d+)?\s*[-–—~]\s*\d+(?:\.\d+)?\s*元\s*/?\s*(?:天|时|月|年)"
     r"|\d+(?:\.\d+)?\s*元\s*/?\s*(?:天|时|月|年)"
@@ -70,6 +73,10 @@ _SALARY_RE = re.compile(
 _EXPERIENCE_RE = re.compile(r"^(?:经验)?\d+(?:-\d+)?年(?:以上)?$")
 _LOCATION_RE = re.compile(r"^[\u4e00-\u9fa5]{2,12}(?:[·・][\u4e00-\u9fa5A-Za-z0-9]{1,12}){0,3}$")
 _SALARY_ANY_RE = re.compile(r"\d+\s*[Kk千万元]|元\s*/?\s*天")
+
+#: 公司信息行：BOSS 详情页公司名下方「行业 · 融资阶段 · 规模」一行，不是公司名
+_COMPANY_META_RE = re.compile(r"(?:融资|天使轮|[A-E]\+?轮|已上市|人以上|\d+\s*[-–—~]\s*\d+\s*人)")
+_SCALE_LINE_RE = re.compile(r"^\d+\s*[-–—~]\s*\d+\s*人(?:以上)?$|^\d+人以上$")
 
 
 def _lines(text: str) -> list[str]:
@@ -105,17 +112,33 @@ def _is_location_line(token: str) -> bool:
     return "·" in token or "・" in token or token.endswith(("市", "区", "县"))
 
 
+def _is_company_meta_line(line: str) -> bool:
+    """「互联网 · 不需要融资 · 100-499人」这类公司信息行不是公司名。"""
+    compact = (line or "").replace(" ", "")
+    if not compact or compact in _SECTION_HEADINGS:
+        return False
+    if _SCALE_LINE_RE.match(compact):
+        return True
+    return ("·" in compact or "・" in compact) and bool(_COMPANY_META_RE.search(compact))
+
+
 def _looks_like_company(line: str, following: str | None) -> bool:
-    """公司名行：短、无冒号/竖线、不是薪资/地点/标签/小节标题。"""
+    """公司名行：短、无冒号/竖线，不是薪资/地点/标签/小节标题/公司信息行/正文句子。"""
     if not line or len(line) > 30:
         return False
     if any(sep in line for sep in ("：", ":", "|", "｜")):
         return False
-    if line in _SECTION_HEADINGS:
+    if line in _SECTION_HEADINGS or _is_company_meta_line(line):
+        return False
+    # 正文句子（句末标点）与枚举条目（「1. xxx」「1、xxx」）不是公司名
+    if line.endswith(("。", "；", ";", "，", ",")) or re.match(r"^\d+\s*[.、)）]", line):
         return False
     if _is_salary_line(line) or _is_location_line(line) or _is_tag_line(line):
         return False
     if any(h in line for h in _COMPANY_HINTS):
+        return True
+    # 公司信息行紧上方的那一行，就是版式里的公司名位（品牌名可能不含任何提示词）
+    if following is not None and _is_company_meta_line(following):
         return True
     # 紧邻正文小节标题的那一行，就是版式里的公司名位
     return following is not None and following.rstrip("：:") in _SECTION_HEADINGS
@@ -204,7 +227,14 @@ def extract_manual_paste(text: str, *, source: str = "boss",
         salary_text = None  # 面议 = 未知，不写 0、不估算
     location = next((tok for tok in meta if _is_location_line(tok)), None)
 
-    desc_lines = lines[company_idx + 1:] if company_idx is not None else lines[1:]
+    if company_idx is not None:
+        start = company_idx + 1
+        # 公司名下方可能紧跟一行「行业 · 融资 · 规模」，那行不属于职位描述
+        if start < len(lines) and _is_company_meta_line(lines[start]):
+            start += 1
+    else:
+        start = 1
+    desc_lines = lines[start:]
     description = "\n".join(desc_lines).strip() or None
 
     raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()

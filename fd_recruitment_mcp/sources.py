@@ -126,7 +126,14 @@ def _blank(**kw) -> dict[str, Any]:
 
 
 def extract_boss_paste(text: str, captured_at: str | None = None) -> dict[str, Any]:
-    """从 BOSS 粘贴文本保守抽取 title/company/location/salary_text/description。"""
+    """DEPRECATED: use fd_recruitment_mcp.compat_entry.extract_manual_paste
+
+    从 BOSS 粘贴文本保守抽取 title/company/location/salary_text/description。
+
+    只认「公司：/城市：/薪资：」带标签的旧版式，对真实 BOSS 详情页（无标签、
+    压行 meta）抽不全 —— 保留本函数仅为 `server._draft_from` 的兼容调用与行为不回退；
+    新代码一律走 `compat_entry.extract_manual_paste`（本 change tasks.md 2.1）。
+    """
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     title = lines[0] if lines else None
     company = re.search(r"公司[：:]\s*(.+)", text)

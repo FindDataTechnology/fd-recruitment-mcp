@@ -7,6 +7,12 @@
     `company_anchor == "unresolved"`、`job_id == raw_hash`、`salary_min/max is None`，且 `M.JobPosting(**job)` 不抛错。
     反证区分力：同文本跑旧的 `sources.extract_boss_paste`，company_display_name/location/salary_text 均为 None。
   - 补充 `::test_manual_paste_compact_meta_line_extracts_five_fields`（「北京·朝阳区 | 5-10年 | 本科」压行版式），防只对单一样例过拟合。
+  - 复跑补强（2026-12-12 二轮，真实版式压测）：修两处「宁缺不假」缺陷——品牌名不含提示词时
+    「互联网 · 不需要融资 · 100-499人」曾冒充 `company_display_name` 并漏进 `description`；
+    缺独立公司行时正文条目「1. 负责数据平台服务端研发」曾冒充公司名。另认「15K-25K」「20-35万/年」两种薪资写法（仍只留原文）。
+    红：`python3 -m pytest tests/test_career_compat_entry.py -q` → **4 failed, 10 passed**；
+    绿：同命令 → **14 passed in 0.08s**。新增 `::test_company_meta_line_after_brand_does_not_hijack_company`、
+    `::test_description_bullet_never_becomes_company`、`::test_salary_alternate_formats_kept_verbatim[15K-25K|20-35万/年]`。
 - [x] 1.2 反例：广告文本 → 结构化错误（code + 提示），不产假岗位 — **verify**: pytest 新用例
   - 验证：`::test_ad_text_rejected_with_code_and_no_fake_job` → `status=rejected`、`code=not_a_job_posting`、
     带 `hint`、无 `job` 键；`::test_plain_text_without_job_structure_rejected` 覆盖无结构闲聊文本同样被拒；`::test_legit_jd_with_marketing_words_not_rejected` 反向保护含「课程/免费」的真 JD 不被误杀。
@@ -15,6 +21,36 @@
     （compat，理由含「升级」= acc-h-path-1 的升级告知）、`::test_path_commitment_when_skills_only`（commitment）、
     `::test_path_both_when_both`（both）；边界 `::test_path_none_still_returns_closed_value`、
     防御 `::test_path_rejects_non_bool`。
+- [x] 2.1 旧抽取器 `sources.extract_boss_paste` 标 deprecated（行为不变） — **verify**: docstring 首行 + pytest 不红
+  - 验证：`fd_recruitment_mcp/sources.py:129` docstring 首行即
+    `DEPRECATED: use fd_recruitment_mcp.compat_entry.extract_manual_paste`；
+    `grep -n compat_entry fd_recruitment_mcp/sources.py` → `129:` 与 `135:` 两行命中（判据 `old-extractor-deprecated`）。
+  - 行为不变：`python3 -m pytest tests/test_career_compat_entry.py -q` → **10 passed in 0.14s**；
+    `python3 -m pytest tests/test_sources.py -q`（旧抽取器自己的用例）→ **23 passed in 1.84s**。
+  - 实测区分力（同一真实 fixture）：旧 `extract_boss_paste` → `company_display_name/location/salary_text` 均 `None`；
+    新 `compat_entry.extract_manual_paste` → `status=ok`、5 字段非空、`company_anchor="unresolved"`。
+  - 残留调用未改（白名单外）：`server.py:55`（`_draft_from`）、`probe.py:32` 仍调旧函数，故保留函数而非删除。
+- [x] 3.1 review：审 2.1 diff — **verify**: diff 只动 docstring，受影响单文件测试复跑
+  - 结论 **PASS**：`git diff -- fd_recruitment_mcp/sources.py` 仅 6 行增 / 1 行删，全在 docstring 内；
+    `def extract_boss_paste(...)` 签名与函数体 0 改动 ⇒ 运行期语义不变。
+  - 替换目标真实存在：`fd_recruitment_mcp/compat_entry.py:185 def extract_manual_paste(...)`，且被本 change 10 条用例覆盖。
+  - 保留理由与 tasks.md「未接线」一致（server/probe 兼容调用），已写进 docstring，无虚假陈述。
+  - `git diff --check` → rc=0（无空白错）。
+- [x] 4.1 verify：复跑 — **verify**: pytest + openspec strict
+  - 默认环境（harness 的 `python3` = 沙箱 3.13）原样命令复跑：
+    `python3 -m pytest tests/test_career_compat_entry.py -q` → **10 passed in 0.07s**；
+    `python3 -m pytest tests/test_sources.py -q` → **23 passed in 1.80s**；
+    备选 `/opt/homebrew/bin/python3`（3.14.3 + pytest 9.2.0）→ 10 passed / 23 passed。
+  - `openspec validate career-wave1-compat-entry --strict` → `Change 'career-wave1-compat-entry' is valid`
+    （INFO: `.openspec.yaml` 声明 skip_specs，零 delta 已接受）。
+  - CI：本仓**有** `.github/workflows/test.yml`（`push: branches [main]` + `pull_request`，跑 `pytest tests/ -q`，
+    py3.11/3.12）；本轮不 commit、不 push，故 CI 未跑到 → 记 **unknown**（判事环=分支 push 后的 PR job）。
+  - 本机环境补齐（未改仓内文件，只装用户站 `~/.local/lib/python3.13/site-packages`）：
+    先缺 `pytest`→ 装；再缺 `pydantic`→ 装；再缺 `pyyaml`→ 装。三项都是 `pyproject.toml` 已声明的运行期/dev 依赖。
+  - **发现（白名单外，待另立 change）**：`sources.py::load_sources` 的 `except ImportError` 回退
+    `DEFAULT_SOURCES` 时**整个 sources.yaml 被忽略** —— PyYAML 缺失时 `legal_basis` 的 fail-closed 校验变 fail-open，
+    `tests/test_sources.py::test_load_sources_rejects_missing_legal_basis` 会红（DID NOT RAISE ValueError）。
+    即该用例能否跑绿取决于 PyYAML 在不在，属测试对环境的隐式依赖，不是 2.1 的 docstring 改动引起。
 
 ## 注意
 
