@@ -72,7 +72,7 @@
 - 未接线：`server._draft_from`（server.py:54-55）仍调 `sources.extract_boss_paste`；本 change 的
   `compat_entry.extract_manual_paste` 是新增兼容入口函数，接到 MCP 工具面需改 server.py（本簇白名单外，未改）。
 
-- [ ] 5.1 审核打回四条重做（M1 站点头/标题错位、M2 公司块假名、M3 薪资空白切碎、M4 地点扫全文丢城市） — **verify**: 每条由 review-2026-12-12.md 的复现输入转成测试用例并绿；pytest 全绿；打回轮 review 重审 pass
+- [x] 5.1 审核打回四条重做（M1 站点头/标题错位、M2 公司块假名、M3 薪资空白切碎、M4 地点扫全文丢城市） — **verify**: 每条由 review-2026-12-12.md 的复现输入转成测试用例并绿；pytest 全绿；打回轮 review 重审 pass
 
 - [x] 6.1 3.1 re-review 打回四条重做（M1' JD-only 假岗位（_COMPANY_HINTS 子串/地点兜底/技能词标题+missing 计数绕过）、M2' description 混法务页脚、四约束先合后审（流程）、should-fix 深圳城市丢失+两份证据无用例） — **verify**: 12 份真页证据每条有用例；review 重审 pass
   - 验证：`/opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q` → **88 passed in 0.17s**（rc=0）；
@@ -130,4 +130,4 @@
     `:249/:253/:259` 版式守卫、`:286` 长公司名名片、`:551`/`:719` 公司块 ASCII 品牌 following、
     `:465` 福利词不当城市。`grep _is_candidate_company_line(` 两处调用点均传 following。未收口：本卡不 commit，CI 记 unknown。
 
-- [ ] 9.1 round-5 打回三条（M1 `_FOOTER_SUBSTR` 强标记判断在版式守卫之前→「Copyright © 授权链」正文被截，修法=版式守卫早退提前；M2 导航剥离锚定可变状态文本「招聘中」→职位关闭后 title/location 全污染，**状态文本不可作为版式锚**，改位置锚定+词表兜底；S1 名片回溯靠「短行」吃正文收尾句「以上岗位均提供五险一金」→回溯行须含人名/公司/头衔特征或紧邻活跃行，不能只靠短行） ；**F5b 窗口外状态条**（状态条挪到扫描窗外 → title 错位连锁失效，b7 实测比预期更坏）也要修到绿或记欠账理由 — **verify**: `python3 /tmp/career-71-accept.py` 退出码 0 = 16 项全过（当前 F1/F5/G1 3 FAIL + 12 PASS 不许回归；M1 版式守卫提前的修法见 b7 /tmp/fix-probe-r5 实证 120 测试全过）
+- [x] 9.1 round-5 打回三条（M1 `_FOOTER_SUBSTR` 强标记判断在版式守卫之前→「Copyright © 授权链」正文被截，修法=版式守卫早退提前；M2 导航剥离锚定可变状态文本「招聘中」→职位关闭后 title/location 全污染，**状态文本不可作为版式锚**，改位置锚定+词表兜底；S1 名片回溯靠「短行」吃正文收尾句「以上岗位均提供五险一金」→回溯行须含人名/公司/头衔特征或紧邻活跃行，不能只靠短行） ；**F5b 窗口外状态条**（状态条挪到扫描窗外 → title 错位连锁失效，b7 实测比预期更坏）也要修到绿或记欠账理由 — **verify**: `python3 /tmp/career-71-accept.py` 退出码 0 = 16 项全过（当前 F1/F5/G1 3 FAIL + 12 PASS 不许回归；M1 版式守卫提前的修法见 b7 /tmp/fix-probe-r5 实证 120 测试全过）
