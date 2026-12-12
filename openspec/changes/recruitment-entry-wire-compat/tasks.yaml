@@ -7,6 +7,7 @@ tasks:
       - fd_recruitment_mcp/server.py
       - fd_recruitment_mcp/probe.py
       - tests/test_career_compat_entry.py
+      - tests/test_3_4_events.py
     acceptance:
       - id: entry-wired
         kind: file-contains
