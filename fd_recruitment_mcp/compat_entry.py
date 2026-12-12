@@ -11,9 +11,13 @@
 边界：不接平台、不登录、不爬、不批量；只解析用户自己粘贴的这一条。薪资只保留原文
 （`salary_text`），`salary_min/max` 一律 null——单位 K/元/天 各异，推错比留空更坏。
 公司名只从版式位置取：「行业 · 融资 · 规模」行与正文句子不当公司名（宁缺不假）。
-整页 innerText 先剔站点导航与页面 UI 行（状态条「招聘中」以上、按钮、分享栏、福利串），
+整页 innerText 先剔站点导航与页面 UI 行（状态条以上、按钮、分享栏、福利串），
 再按「标题之后、公司名/正文首节之前」的版式窗取字段；正文里的招聘者、工作地址、技能标签
-不进 title/company/location。判据物见 tests/test_career_compat_entry.py 的真实页用例。
+不进 title/company/location。导航区按「职位名 + 尾部薪资」的位置形态切，状态词表只作兜底——
+状态文案随职位状态变（「招聘中」→「已关闭」），不能当版式锚（round5 M2）。
+页脚强标记（「Copyright ©」）也先过正文版式守卫：带编号/句末标点的正文条目不得整段截断
+（round5 M1）；名片回溯只认带人名/头衔/公司特征的行，正文收尾短句不得被当人物名吃掉
+（round5 S1）。判据物见 tests/test_career_compat_entry.py 的真实页用例。
 
 页面尾部（「竞争力分析」之后的排名卡 / 安全提示 / 公司介绍 / 工商信息 / 工作地址 / 推荐位 /
 SEO 与法务页脚）在 `_clean_lines` 就截断：那一整段是站点铬，不是职位描述，混进 description
@@ -63,10 +67,19 @@ _CHROME_LINES = frozenset({
     "劳务派遣经营许可证", "...", "…", "·",
 })
 
-#: 页面状态条：整页复制时它是「站点导航」与「职位名」之间的稳定分界
-_STATUS_LINE = "招聘中"
-#: 状态条只可能在页首导航区（实测第 23–24 行）；扫太深会误吃正文里的同名行
+#: 页面状态条：整页复制时它是「站点导航」与「职位名」之间的分界。
+#: 状态文案会随职位状态变（「招聘中」→「已关闭」），故它只是**词表兜底**，
+#: 真正的版式锚是位置——标题行的「职位名 + 尾部薪资」形态（round5 M2）。
+_STATE_LINE_RE = re.compile(
+    r"^(?:招聘中|已关闭|停止招聘|暂停招聘|已下线|下线|已结束|审核中)$"
+)
+#: 状态条只可能在页首导航区（实测第 23–24 行）；扫太深会把正文里的同名行当分界
 _STATUS_SCAN_LINES = 60
+#: 页首站点导航词（真实整页 innerText 的固定开头）：位置锚失效时的词表兜底
+_NAV_WORDS = frozenset({
+    "首页", "职位", "公司", "校园", "海归", "APP", "海外", "无障碍专区",
+    "搜索", "消息", "简历", "我的", "登录", "注册",
+})
 
 #: 福利标签串（「交通补助生日福利…五险一金」整行连写）：不是地点/公司/正文首段
 _BENEFIT_TOKENS = (
@@ -263,12 +276,13 @@ def _is_footer_start(line: str) -> bool:
         return False
     if compact in _FOOTER_EXACT:
         return True
-    if any(marker in compact for marker in _FOOTER_SUBSTR):
-        return True
-    # 页脚标记只认「无编号、无句末标点 + 页脚形状」：合规岗正文里的
-    # 「京ICP备案」「ICP 备案 + 举报」「举报邮箱 + 邮箱」都带编号/句末标点，属正文（round4）。
+    # 正文版式守卫先行（round5 M1）：带编号/项目符号/句末标点的正文条目即使含强标记
+    # （「1. 审核对外文案中的 Copyright © 声明与授权链；」）也属正文，不因一枚标记词
+    # 把整段 description 截成标题一行。页脚=无编号无标点+页脚形状。
     if _looks_like_body_layout(compact):
         return False
+    if any(marker in compact for marker in _FOOTER_SUBSTR):
+        return True
     if _ICP_NUMBER_RE.search(compact):
         return True
     if any(marker in compact for marker in _FOOTER_WEAK_SUBSTR) \
@@ -283,11 +297,28 @@ def _is_recruiter_marker(line: str) -> bool:
     return bool(_RECRUITER_STATUS_RE.match(compact)) or compact in _RECRUITER_ROLES
 
 
+#: 招聘者头衔词尾（名片里的「产品研发经理」「猎头顾问」「BOSS直聘猎头」）
+_RECRUITER_TITLE_SUFFIXES = (
+    "经理", "主管", "总监", "专员", "顾问", "工程师", "助理", "主任", "总裁",
+    "HR", "HRBP", "CEO", "CTO", "COO", "招聘者", "猎头",
+)
+#: 人名行（「彭巍巍」「谷女士」「张涉」）：2–4 个汉字，或「X女士 / X先生」形态
+_PERSON_NAME_RE = re.compile(r"^[\u4e00-\u9fa5]{2,4}$|^[\u4e00-\u9fa5]{1,3}(?:女士|先生)$")
+
+
+def _is_person_name_line(compact: str) -> bool:
+    return bool(_PERSON_NAME_RE.match(compact or ""))
+
+
 def _is_recruiter_card_part(line: str) -> bool:
     """名片内的组成行（人物名 / 公司 / 头衔 / 「·」）。
 
     回溯时允许跨过它们，遇到正文句子（句末标点）、编号条目、冒号标签行或页面 UI 行即停。
     停的条件是「这条不是名片的一部分」，所以名片首行（人物名）能被原地留下、整卡一起切掉。
+
+    round5 S1：**短行不等于名片行**——正文收尾句（「以上岗位均提供五险一金」）也是短行，
+    旧实现只看「≤20 字 + 无句末标点」就把它当人物名吃掉。回溯行必须带名片特征：
+    人名 / 头衔 / 公司名（法律后缀或公司提示词）/ 活跃状态行，否则就地停。
     """
     compact = re.sub(r"\s+", "", line or "")
     if not compact:
@@ -314,7 +345,16 @@ def _is_recruiter_card_part(line: str) -> bool:
         return False
     if re.match(r"^\d+\s*[.、)）]", compact):
         return False
-    return not any(sep in compact for sep in ("：", ":", "|", "｜"))
+    if any(sep in compact for sep in ("：", ":", "|", "｜")):
+        return False
+    # 名片特征三选一：人名 / 头衔 / 公司名；普通短句（无任何名片特征）就地停
+    if _is_person_name_line(compact) and compact not in _SECTION_HEADINGS \
+            and not any(benefit in compact for benefit in _BENEFIT_TOKENS):
+        return True
+    if compact in _RECRUITER_ROLES or compact.endswith(_RECRUITER_TITLE_SUFFIXES):
+        return len(compact) <= 12
+    return any(hint in compact for hint in _COMPANY_HINTS) \
+        or bool(_LEGAL_SUFFIX_RE.search(compact))
 
 
 def _recruiter_card_start(lines: list[str], idx: int) -> int:
@@ -326,28 +366,119 @@ def _recruiter_card_start(lines: list[str], idx: int) -> int:
     return start
 
 
+def _is_state_line(line: str) -> bool:
+    """页首职位状态条（「招聘中 / 已关闭 / 停止招聘」）：文案可变，只作词表兜底。"""
+    return bool(_STATE_LINE_RE.match(re.sub(r"\s+", "", line or "")))
+
+
+def _is_nav_word(line: str) -> bool:
+    """页首站点导航词（「首页 / 职位 / 公司 / 校园 / 海归 / 海外 / 无障碍专区」）。"""
+    return (line or "").strip() in _NAV_WORDS
+
+
+def _is_nav_line(line: str) -> bool:
+    """导航/状态/页面 UI 行：位置锚用它判断「标题上一行是不是站点铬」。"""
+    return (_is_state_line(line) or _is_nav_word(line) or _is_chrome_line(line)
+            or (line or "").strip().lower() in _PAGE_HEADERS)
+
+
+def _has_layout_row_within(lines: list[str], idx: int, span: int = 4) -> bool:
+    """标题行之后 span 行内出现地点 / 经验学历 / 薪资 / 公司信息版式行。
+
+    空格压行（「深圳 3-5年 本科」）整行不是任何单一版式行，要拆片段再判。
+    """
+    for nxt in lines[idx + 1: idx + 1 + span]:
+        if (_is_salary_line(nxt) or _is_location_line(nxt) or _is_tag_line(nxt)
+                or _is_company_meta_line(nxt)):
+            return True
+        if any(_is_salary_line(tok) or _is_location_line(tok) or _is_tag_line(tok)
+               or _is_bare_city(tok) for tok in _segments([nxt])):
+            return True
+    return False
+
+
+def _strip_page_nav(lines: list[str]) -> list[str]:
+    """切掉页首站点导航区，返回从职位名起算的行。
+
+    主锚是**位置**：职位名一行通常粘着薪资（「后端工程师（Java/区块链） 15-18K」），
+    且紧跟在一行导航/状态/页面 UI 之后；它之前的一切（导航词 / 账号区 / 状态条）都是
+    站点铬。状态条文案只作第一层词表兜底——职位关闭后「招聘中」会变「已关闭」，
+    状态文本一换，导航词「职位」「海外·无障碍专区」就会冒充 title/location（round5 M2）。
+    第三层是页首连续导航词的词表剥离（无状态条也无标题薪资形态时的最后兜底）。
+    """
+    # 1) 状态条（任意状态文案）在页首窗口内：导航与标题之间的分界
+    for idx, line in enumerate(lines[:_STATUS_SCAN_LINES]):
+        if _is_state_line(line):
+            return lines[idx + 1:]
+    # 2) 位置锚：第一处「职位名 + 尾部薪资」且其后紧跟版式元信息的行，
+    #    其上一行是导航/状态/UI 行 ⇒ 它之前整段是站点导航区
+    for idx, line in enumerate(lines):
+        if idx == 0 or not _is_nav_line(lines[idx - 1]):
+            continue
+        match = _SALARY_SUFFIX_RE.search(line)
+        if match is not None and match.start() > 0 and _has_layout_row_within(lines, idx):
+            return lines[idx:]
+    # 3) 词表兜底：页首连续的导航词 / UI 行 / 纯数字角标
+    idx = 0
+    while idx < len(lines) and (_is_nav_word(lines[idx]) or _is_chrome_line(lines[idx])
+                                or lines[idx].isdigit()):
+        idx += 1
+    return lines[idx:] if idx else lines
+
+
+def _is_trailing_body_line(line: str) -> bool:
+    """整行是正文收尾句：≥8 个汉字、无数字/ASCII、不是导航/页脚/UI 词。
+
+    页脚块之后粘着的行只在这一谓词下回收——页脚形状（邮箱/网址/备案号/日期/电话）
+    与页面导航词一律不回收，避免把站点铬又带进 description。
+    """
+    compact = re.sub(r"\s+", "", line or "")
+    if len(compact) < 8:
+        return False
+    if not re.fullmatch(r"[\u4e00-\u9fa5，。；、！？：…—]+", compact):
+        return False
+    if _is_state_line(line) or _is_chrome_line(line) or _is_footer_start(line):
+        return False
+    return compact not in _SECTION_HEADINGS and compact not in _NAV_WORDS
+
+
+def _trailing_body_after_last_footer(lines: list[str], last_anchor: int) -> list[str]:
+    """页脚块之后（最后一个页脚锚点之后）粘着的正文收尾句，按原顺序回收。
+
+    真实整页复制的最后一个页脚锚点就是文件末行（13 份证据实测，回收恒为空）；
+    但拖选/反向选择会把 JD 收尾句粘在页脚之后。静默丢弃它属数据丢失（round5 S1 的
+    「以上岗位均提供五险一金」形态），故只回收**无任何页脚信号**的正文句子，
+    页脚块本身仍整段剔除。
+    """
+    out: list[str] = []
+    for line in reversed(lines[last_anchor + 1:]):
+        if not _is_trailing_body_line(line):
+            break
+        out.append(line)
+    return list(reversed(out))
+
+
 def _clean_lines(text: str) -> list[str]:
-    """去页面 UI 行；真实整页复制时从状态条「招聘中」之后起算（前面是站点导航）。
+    """去页面 UI 行；真实整页复制时从状态条之后起算（前面是站点导航）。
 
     BOSS 岗位页整页 innerText 的顺序是：站点导航（首页/职位/公司/校园/…）→ 账号区 →
-    「招聘中」→ 职位名。状态条是唯一稳定锚点，导航词集合会变版，故按锚点切而不是黑名单。
+    状态条（招聘中 / 已关闭）→ 职位名。状态文案会随职位状态变，版式锚以「职位名 +
+    尾部薪资」的位置形态为主、状态词表为兜底（round5 M2，见 `_strip_page_nav`）。
 
     尾部同理按锚点截断：「竞争力分析」之后是排名卡、安全提示、公司介绍、工商信息、
     工作地址、推荐位与法务/SEO 页脚——整段都不是职位描述（review M2'）。
     页脚之上还挂着招聘者卡（人物名 / 刚刚活跃 / 公司 / 头衔）：那张卡同样不是正文，
-    单独回溯到人物名一起切掉（review 3.1 round3 M2）。
+    单独回溯到人物名一起切掉（review 3.1 round3 M2）；回溯只认带名片特征的行，
+    正文收尾短句不得被当成人物名吃掉（round5 S1）。
     """
-    lines = _lines(text)
-    # 只在页首导航区找状态条（实测 BOSS 整页复制时它在第 23–24 行）；正文深处的同名行不算
-    for idx, line in enumerate(lines[:_STATUS_SCAN_LINES]):
-        if line == _STATUS_LINE:
-            lines = lines[idx + 1:]
-            break
-    # 先在**未去铬**的行上找尾部锚点：`竞争力分析` 同时是 UI 行，去铬后再找就永远命中不了
-    for idx, line in enumerate(lines):
-        if _is_footer_start(line):
-            lines = lines[:idx]
-            break
+    lines = _strip_page_nav(_lines(text))
+    # 先在**未去铬**的行上找尾部锚点：`竞争力分析` 同时是 UI 行，去铬后再找就永远命中不了。
+    # 回收锚点只看**最后一个**页脚锚点之后：中间那段是已被锚点证明的站点铬。
+    anchors = [idx for idx, line in enumerate(lines) if _is_footer_start(line)]
+    tail_rescue: list[str] = []
+    if anchors:
+        tail_rescue = _trailing_body_after_last_footer(lines, anchors[-1])
+        lines = lines[:anchors[0]]
     # 招聘者卡在页脚锚点之前（页尾倒数几行）：只有回溯到了名片首行（人物名）才切，
     # 正文里偶然出现的单行「招聘者」不会命中（start == idx → 不截断）
     tail_floor = max(0, len(lines) - _RECRUITER_TAIL_WINDOW)
@@ -358,7 +489,7 @@ def _clean_lines(text: str) -> list[str]:
         if start < idx:
             lines = lines[:start]
             break
-    return [ln for ln in lines if not _is_chrome_line(ln)]
+    return [ln for ln in lines + tail_rescue if not _is_chrome_line(ln)]
 
 
 def _is_skill_tag_line(token: str) -> bool:
@@ -633,7 +764,8 @@ def _pick_title(lines: list[str]) -> tuple[str | None, int, str | None]:
     """
     for idx, raw in enumerate(lines[:5]):
         line = (raw or "").strip()
-        if not line or line.lower() in _PAGE_HEADERS or line in _SECTION_HEADINGS:
+        if not line or line.lower() in _PAGE_HEADERS or line in _SECTION_HEADINGS \
+                or _is_state_line(line):
             continue
         if _is_skill_tag_line(line):
             # JD-only 复制（「职位描述 / Java / 物联网经验 / …」）里没有标题位：
