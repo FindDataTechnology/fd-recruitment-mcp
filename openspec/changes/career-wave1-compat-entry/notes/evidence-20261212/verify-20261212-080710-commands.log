@@ -1,0 +1,93 @@
+# verifier command log — bl-career-wave1-compat-entry--4.1 — 2026-12-12T08:07:10+08:00
+
+$ git rev-parse HEAD; git rev-parse --abbrev-ref HEAD; git status --short
+973d5e92240ff4f8396b10d1e50b60c43c5a29c8
+integrate/recruitment-boss
+ M fd_recruitment_mcp/compat_entry.py
+ M tests/test_career_compat_entry.py
+?? .facet-acp-sessions.json
+?? .facet-chat-session.json
+?? .facet/
+?? openspec/changes/career-wave1-compat-entry/notes/evidence-20261212/verify-20261212-080607-job1-live.png
+?? openspec/changes/career-wave1-compat-entry/notes/evidence-20261212/verify-20261212-080607-job1-live.txt
+?? openspec/changes/career-wave1-compat-entry/notes/evidence-20261212/verify-20261212-080710-commands.log
+?? openspec/changes/career-wave1-compat-entry/notes/verify-1797033206138.md
+?? openspec/changes/career-wave1-compat-entry/notes/verify-1797033312274.md
+?? openspec/changes/career-wave1-compat-entry/notes/verify-1797033573710.md
+
+$ git diff --numstat; git diff --check; echo rc
+314	79	fd_recruitment_mcp/compat_entry.py
+274	0	tests/test_career_compat_entry.py
+rc=0
+
+$ gh run list --repo FindDataTechnology/platform --commit 66ae3996103d47a6fdb838373f7d9b4f8a946c9a --limit 5 --json headSha,conclusion,status,databaseId
+[]
+exit=0
+
+$ gh api repos/FindDataTechnology/platform/commits/66ae3996103d47a6fdb838373f7d9b4f8a946c9a
+{"message":"No commit found for SHA: 66ae3996103d47a6fdb838373f7d9b4f8a946c9a","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}gh: No commit found for SHA: 66ae3996103d47a6fdb838373f7d9b4f8a946c9a (HTTP 422)
+exit=0   # ← this is `head`'s exit; the real gh exit is 1, see exit-code precision pass at the end
+
+$ gh run list --repo FindDataTechnology/fd-recruitment-mcp --commit 973d5e92240ff4f8396b10d1e50b60c43c5a29c8 --limit 5 --json headSha,conclusion,status,databaseId
+[]
+exit=0
+
+$ gh run list --repo FindDataTechnology/fd-recruitment-mcp --branch integrate/recruitment-boss --limit 5 --json ...
+[]
+exit=0
+
+$ gh pr list --repo FindDataTechnology/fd-recruitment-mcp --head integrate/recruitment-boss --state all --json ...
+[]
+exit=0
+
+$ python3 -m pytest tests/test_career_compat_entry.py -q
+.........................................................                [100%]
+57 passed in 0.15s
+exit=0
+
+$ python3 -m pytest tests/test_career_compat_entry.py tests/test_sources.py -q
+........................................................................ [ 86%]
+...........                                                              [100%]
+83 passed in 1.68s
+exit=0
+
+$ openspec validate career-wave1-compat-entry --strict
+Change 'career-wave1-compat-entry' is valid
+ℹ [INFO] file: skip_specs is set in .openspec.yaml: change declares no spec-level behavior changes, zero deltas accepted
+exit=0
+
+$ python3 openspec/changes/career-wave1-compat-entry/notes/probe_career_wave1.py
+[PASS] acc-a-fetch-1 — status=ok 缺字段=无 anchor=unresolved salary_min/max=None/None JobPosting()=构造成功
+[PASS] acc-a-fetch-2 — status=rejected code=not_a_job_posting hint=有 有job载荷=否
+[PASS] acc-h-path-1 — path=compat 理由含「升级」=是
+[PASS] acc-h-path-2 — path=both
+[PASS] closed-set — 取值=['both', 'commitment', 'compat'] 闭集=['compat', 'commitment', 'both']
+exit=0
+
+$ python3 openspec/changes/career-wave1-compat-entry/notes/probe_live_page.py
+
+=== SUMMARY ===
+{"cases": 8, "pass": 8, "fail": 0}
+exit=0
+
+$ boss --json doctor | jq summary/auth/cdp/risk
+{'summary': 'degraded', 'auth_state': 'complete', 'cdp_risk_lock': {'locked': True, 'path': '/Users/chengsishi/.boss-agent/cdp_risk_lock.json', 'corrupt': False, 'reason': 'ENVIRONMENT_RISK', 'platform_code': 37, 'explicit_resume_required': True, 'stoken_recorded': False, 'locked_at': '2026-12-12 02:04:59', 'age_seconds': 21739}, 'checks_cdp': [{'name': 'cdp', 'status': 'warn', 'detail': 'CDP 不可用（目标: http://localhost:9222）', 'hint': '如需复用用户 Chrome，请以远程调试模式启动浏览器'}, {'name': 'cdp_risk_lock', 'status': 'warn', 'detail': 'BOSS 自 2026-12-12 02:04:59 起记录 ENVIRONMENT_RISK，所有平台请求会在本地被拒绝', 'hint': '在原会话的 BOSS 官方目标业务页确认风险解除后，由用户运行 boss --data-dir /Users/chengsishi/.boss-agent clean --risk-lock 再显式恢复任务；令牌变化不会自动解锁，本地清理不解除服务器风险'}, {'name': 'browser_channel', 'status': 'warn', 'detail': 'CDP 不可用；普通 httpx 读取不依赖浏览器通道', 'hint': '如需登录，请使用 boss --data-dir /Users/chengsishi/.boss-agent login；命中风控时停止自动化访问'}]}
+
+$ boss --json search '数据分析师' --city 深圳 --experience 3-5年 --page 1
+{"ok": false, "schema_version": "2.0", "command": "search", "data": null, "pagination": null, "error": {"code": "ENVIRONMENT_RISK_LOCKED", "message": "此前记录的环境风险锁尚未由用户显式解除，本次请求未发送；停止自动化访问并在官方页面处理", "recoverable": false, "recovery_action": "在原会话的 BOSS 官方目标业务页确认风险解除后，由用户执行 boss --data-dir /Users/chengsishi/.boss-agent clean --risk-lock 并显式恢复任务；令牌变化不会自动解锁", "details": {"request_sent": false, "risk_lock": {"locked": true, "reason": "ENVIRONMENT_RISK", "platform_code": 37, "explicit_resume_required": true, "corrupt": false}}}, "hints": {"next_actions": ["boss --data-dir /Users/chengsishi/.boss-agent doctor"], "operator_actions": ["不要刷新 Token、重新登录或换通道重试；本次请求未发出", "由用户在原会话确认官方目标业务页恢复后，执行 boss --data-dir /Users/chengsishi/.boss-agent clean --risk-lock 并显式恢复任务；令牌变化不放行"]}}
+exit=1 (see exit-code precision pass at the end of this log)
+
+$ boss --json search '数据分析师' --city 深圳 --experience 三年 --page 1
+{"ok": false, "schema_version": "2.0", "command": "search", "data": null, "pagination": null, "error": {"code": "INVALID_PARAM", "message": "未知经验要求: 三年，可选值: 经验不限、应届、在校生、1年以内、1-3年、3-5年、5-10年、10年以上", "recoverable": false, "recovery_action": "按提示把筛选项换成可选值后重试；不确定取值时先不传该筛选项"}, "hints": null}
+
+
+# ── exit-code precision pass (no pipes) ──────────────────────────────
+$ boss --json search '数据分析师' --city 深圳 --experience 3-5年 --page 1 >/dev/null 2>&1; echo exit=$?
+exit=1
+$ boss --json search '数据分析师' --city 深圳 --experience 三年 --page 1 >/dev/null 2>&1; echo exit=$?
+exit=1
+$ gh api repos/FindDataTechnology/platform/commits/66ae3996... >/dev/null 2>&1; echo exit=$?
+exit=1
+$ python3 -c 'json key count' on both captured responses
+/tmp/boss_search_valid.json keys= ['ok', 'schema_version', 'command', 'data', 'pagination', 'error', 'hints'] n= 7 error.code= ENVIRONMENT_RISK_LOCKED
+/tmp/boss_search_invalid.json keys= ['ok', 'schema_version', 'command', 'data', 'pagination', 'error', 'hints'] n= 7 error.code= INVALID_PARAM

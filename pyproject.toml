@@ -16,6 +16,9 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0",
+    # sources.load_sources 读 sources.yaml；缺失时 fail-closed 直接 RuntimeError，
+    # 故运行期依赖必须显式声明（不能靠 pytest[dev] 之类的偶然传递）。
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]

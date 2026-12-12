@@ -110,3 +110,49 @@ def test_idempotent_same_job(tmp_path):
     b = intents.create(c, "j1", "r", ctx=_ctx())
     assert a["intent_id"] == b["intent_id"]
     assert store.count_intents(c, "u1", "1970-01-01T00:00:00+00:00") == 1
+
+
+def _event(job_id="j1", outcome="submitted", occurred_at="2026-12-08T09:55:00Z"):
+    return {"job_id": job_id, "stage": "applied", "occurred_at": occurred_at,
+            "evidence": '{"note": "unit"}', "evidence_hash": f"eh-{job_id}-{outcome}",
+            "created_at": occurred_at,
+            "outcome": outcome}
+
+
+def test_second_submit_after_unknown_rejected(tmp_path):
+    """§8.7 反向自证：同一岗位有过 unknown 尝试后，二次创建必须被拒（绝不重试 unknown）。"""
+    c = _with_job(tmp_path)
+    first = intents.create(c, "j1", "r", ctx=_ctx())
+    assert first["status"] == "ok"
+    assert store.transition_intent(c, first["intent_id"], "u1", "awaiting_confirmation", "queued")
+    assert store.transition_intent(c, first["intent_id"], "u1", "queued", "unknown",
+                                   error_code="action_unconfirmed")
+    again = intents.create(c, "j1", "r", ctx=_ctx())
+    assert again["status"] == "rejected" and again["code"] == "duplicate_intent"
+    assert first["intent_id"] in again["detail"]
+
+
+def test_second_submit_with_applied_event_rejected(tmp_path):
+    """§8.7 反向自证：岗位已有 submitted/already_applied 事件时，创建意图直接被拒。"""
+    c = _with_job(tmp_path)
+    store.append_event(c, _event("j1", "submitted"))
+    got = intents.create(c, "j1", "r", ctx=_ctx())
+    assert got["status"] == "rejected" and got["code"] == "already_applied"
+    assert "outcome=submitted" in got["detail"]
+
+
+def test_already_applied_event_also_blocks(tmp_path):
+    c = _with_job(tmp_path)
+    store.append_event(c, _event("j1", "already_applied"))
+    assert intents.create(c, "j1", "r", ctx=_ctx())["code"] == "already_applied"
+
+
+def test_unknown_event_does_not_block_new_retry_but_prior_attempt_does(tmp_path):
+    """unknown 事件本身不冒充"已投递"，但同岗位仍被 prior attempt 挡住。"""
+    c = _with_job(tmp_path)
+    store.append_event(c, _event("j1", "unknown"))
+    first = intents.create(c, "j1", "r", ctx=_ctx())
+    assert first["status"] == "ok"  # 第一次不拦
+    assert store.transition_intent(c, first["intent_id"], "u1", "awaiting_confirmation", "queued")
+    assert store.transition_intent(c, first["intent_id"], "u1", "queued", "unknown")
+    assert intents.create(c, "j1", "r", ctx=_ctx())["code"] == "duplicate_intent"

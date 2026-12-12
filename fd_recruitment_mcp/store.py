@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS application_events (
     source_tool_version TEXT NOT NULL DEFAULT '',
     executed_at TEXT NOT NULL DEFAULT '',
     verification_required INTEGER NOT NULL DEFAULT 0,
+    -- §8.7 结果落账：把 application_events 行与产生它的 intent 对上
+    intent_id TEXT,
     UNIQUE (job_id, stage, occurred_at, evidence_hash),
     FOREIGN KEY (job_id) REFERENCES job_postings(job_id) ON DELETE CASCADE
 );
@@ -71,7 +73,9 @@ CREATE TABLE IF NOT EXISTS devices (
     token_hash TEXT NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    revoked_at TEXT
+    revoked_at TEXT,
+    -- §4.2/§8.7 设备在线判定：最近一次配对/claim/status/heartbeat 时间
+    last_seen_at TEXT
 );
 CREATE INDEX IF NOT EXISTS devices_user_revoked ON devices (user_id, revoked);
 -- §2.2 投递意图（SQLite 开发镜像；列语义对齐 001_application_intent.sql）
@@ -81,6 +85,7 @@ CREATE TABLE IF NOT EXISTS application_intent (
     device_id TEXT,
     source TEXT NOT NULL,
     job_id TEXT NOT NULL,
+    security_id TEXT,
     resume_ref_hash TEXT NOT NULL,
     answers_hash TEXT NOT NULL,
     payload_hash TEXT NOT NULL,
@@ -91,6 +96,12 @@ CREATE TABLE IF NOT EXISTS application_intent (
     lease_id TEXT,
     lease_expires_at TEXT,
     confirmation_jti TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT,
+    evidence_hash TEXT,
+    confirmed_at TEXT,
+    claimed_at TEXT,
+    finished_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS application_intent_one_active
@@ -179,14 +190,14 @@ def append_event(conn: sqlite3.Connection, event: dict) -> str:
     event_id = event.get("event_id") or f"{event['job_id']}:{event['stage']}:{event['occurred_at']}"
     conn.execute(
         "INSERT INTO application_events (event_id, job_id, stage, occurred_at, evidence, evidence_hash, source, recorded_at, "
-        "created_at, outcome, source_tool, source_tool_version, executed_at, verification_required) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "created_at, outcome, source_tool, source_tool_version, executed_at, verification_required, intent_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (event_id, event["job_id"], event["stage"], event["occurred_at"],
          event["evidence"], event["evidence_hash"], event.get("source", ""),
          event.get("recorded_at") or event.get("created_at", ""), event.get("created_at", ""),
          event.get("outcome", "submitted"), event.get("source_tool", ""),
          event.get("source_tool_version", ""), event.get("executed_at", ""),
-         int(bool(event.get("verification_required", False)))),
+         int(bool(event.get("verification_required", False))), event.get("intent_id")),
     )
     conn.commit()
     return event_id
@@ -194,7 +205,7 @@ def append_event(conn: sqlite3.Connection, event: dict) -> str:
 
 # §6.3 扩展列的读视图字段（与 migrations.EVENT_COLUMNS 对齐）
 EVENT_EXTRA_COLS = ("source", "recorded_at", "outcome", "source_tool", "source_tool_version", "executed_at",
-                    "verification_required")
+                    "verification_required", "intent_id")
 
 
 def list_events(conn: sqlite3.Connection, job_id: str | None = None) -> list[dict]:
@@ -241,17 +252,21 @@ def load_draft(conn: sqlite3.Connection, draft_id: str) -> dict | None:
 
 # ---- §2.2 投递意图持久化 ----
 
-INTENT_COLS = ("id", "user_id", "device_id", "source", "job_id", "resume_ref_hash",
-               "answers_hash", "payload_hash", "state", "preview", "error_code", "result",
-               "lease_id", "lease_expires_at", "confirmation_jti", "created_at")
+INTENT_COLS = ("id", "user_id", "device_id", "source", "job_id", "security_id",
+               "resume_ref_hash", "answers_hash", "payload_hash", "state", "preview",
+               "error_code", "result", "lease_id", "lease_expires_at", "confirmation_jti",
+               "attempts", "outcome", "evidence_hash", "confirmed_at", "claimed_at",
+               "finished_at", "created_at")
 
 
 def insert_intent(conn: sqlite3.Connection, intent: dict) -> str:
     cols = ",".join(INTENT_COLS)
     marks = ",".join("?" for _ in INTENT_COLS)
+    values = {c: intent.get(c) for c in INTENT_COLS}
+    values["attempts"] = intent.get("attempts", 0)
     conn.execute(
         f"INSERT INTO application_intent ({cols}) VALUES ({marks})",
-        tuple(intent.get(c) for c in INTENT_COLS),
+        tuple(values[c] for c in INTENT_COLS),
     )
     conn.commit()
     append_intent_audit(conn, intent["id"], None, intent["state"],
@@ -295,6 +310,40 @@ def find_active_intent(conn: sqlite3.Connection, user_id: str, source: str,
         (user_id, source, job_id, resume_ref_hash),
     ).fetchone()
     return dict(zip(INTENT_COLS, row)) if row else None
+
+
+#: §8.7 已"投出去过"的意图状态。unknown 也在内：纪律是绝不重试 unknown。
+ATTEMPTED_STATES = ("queued", "claimed", "running", "succeeded", "unknown")
+
+#: §8.7 只有这两种事件结果代表平台侧确实收到过一次投递。
+APPLIED_OUTCOMES = ("submitted", "already_applied")
+
+
+def find_prior_attempt(conn: sqlite3.Connection, user_id: str, source: str,
+                       job_id: str, resume_ref_hash: str) -> dict | None:
+    """同一岗位+简历是否已有过尝试（含 unknown 终态），用于拒绝二次投递。"""
+    marks = ",".join("?" for _ in ATTEMPTED_STATES)
+    row = conn.execute(
+        "SELECT " + ",".join(INTENT_COLS) + " FROM application_intent "
+        "WHERE user_id=? AND source=? AND job_id=? AND resume_ref_hash=? "
+        f"AND (state IN ({marks}) OR COALESCE(attempts,0) > 0) "
+        "ORDER BY created_at DESC LIMIT 1",
+        (user_id, source, job_id, resume_ref_hash, *ATTEMPTED_STATES),
+    ).fetchone()
+    return dict(zip(INTENT_COLS, row)) if row else None
+
+
+def find_applied_event(conn: sqlite3.Connection, job_id: str) -> dict | None:
+    """岗位是否已有 applied 且 outcome 为 submitted/already_applied 的事件。"""
+    marks = ",".join("?" for _ in APPLIED_OUTCOMES)
+    row = conn.execute(
+        "SELECT event_id, job_id, stage, outcome, occurred_at, evidence_hash, intent_id "
+        f"FROM application_events WHERE job_id=? AND stage='applied' AND outcome IN ({marks}) "
+        "ORDER BY occurred_at DESC LIMIT 1",
+        (job_id, *APPLIED_OUTCOMES),
+    ).fetchone()
+    cols = ("event_id", "job_id", "stage", "outcome", "occurred_at", "evidence_hash", "intent_id")
+    return dict(zip(cols, row)) if row else None
 
 
 def count_intents(conn: sqlite3.Connection, user_id: str, since: str,
@@ -346,13 +395,18 @@ def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
                       from_state: str, to_state: str, *, lease_id: str | None = None,
                       lease_expires_at: str | None = None, result: str | None = None,
                       confirmation_jti: str | None = None,
-                      error_code: str | None = None) -> bool:
+                      error_code: str | None = None,
+                      outcome: str | None = None,
+                      evidence_hash: str | None = None) -> bool:
     """守卫式迁移：仅当当前状态仍是 from_state 才落库，返回是否改到。
 
     §2.6 并发安全：BEGIN IMMEDIATE 串行化写事务，配合 UPDATE ... WHERE state=?
     守卫实现 check-then-act 的原子性。同一设备的 device_active 唯一索引在
     UPDATE 提交时拦截冲突的 claimed/running。成功迁移同时写 intent_audit 留痕。
+
+    §8.7 结果落账：claimed 时 attempts+1/claimed_at；终态时 finished_at/outcome/evidence_hash。
     """
+    now = datetime.now(timezone.utc).isoformat()
     sets, args = ["state=?"], [to_state]
     if lease_id is not None:
         sets.append("lease_id=?")
@@ -366,9 +420,24 @@ def transition_intent(conn: sqlite3.Connection, intent_id: str, user_id: str,
     if confirmation_jti is not None:
         sets.append("confirmation_jti=?")
         args.append(confirmation_jti)
+        sets.append("confirmed_at=?")
+        args.append(now)
     if error_code is not None:
         sets.append("error_code=?")
         args.append(error_code)
+    if to_state == "claimed":
+        sets.append("attempts=attempts+1")
+        sets.append("claimed_at=?")
+        args.append(now)
+    if outcome is not None:
+        sets.append("outcome=?")
+        args.append(outcome)
+    if evidence_hash is not None:
+        sets.append("evidence_hash=?")
+        args.append(evidence_hash)
+    if to_state in ("succeeded", "failed", "unknown", "cancelled"):
+        sets.append("finished_at=?")
+        args.append(now)
     args += [intent_id, user_id, from_state]
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -417,7 +486,7 @@ def expire_leases(conn: sqlite3.Connection, now: str) -> list[str]:
 
 #: PG 生产领取语句：行锁跳过已被别的执行器锁住的候选，设备忙碌时整条查询为空。
 PG_CLAIM_SQL = """
-SELECT id, user_id, device_id, source, job_id, resume_ref_hash, answers_hash,
+SELECT id, user_id, device_id, source, job_id, security_id, resume_ref_hash, answers_hash,
        payload_hash, confirmation_jti, created_at
 FROM application_intent
 WHERE state = 'queued' AND (device_id = %s OR device_id IS NULL)
@@ -432,11 +501,13 @@ FOR UPDATE SKIP LOCKED
 
 PG_CLAIM_UPDATE_SQL = (
     "UPDATE application_intent SET state='claimed', device_id=%s, lease_id=%s, "
-    "lease_expires_at=%s WHERE id=%s AND state='queued'"
+    "lease_expires_at=%s, attempts=attempts+1, claimed_at=%s "
+    "WHERE id=%s AND state='queued'"
 )
 
-PG_CLAIM_COLS = ("id", "user_id", "device_id", "source", "job_id", "resume_ref_hash",
-                 "answers_hash", "payload_hash", "confirmation_jti", "created_at")
+PG_CLAIM_COLS = ("id", "user_id", "device_id", "source", "job_id", "security_id",
+                 "resume_ref_hash", "answers_hash", "payload_hash", "confirmation_jti",
+                 "created_at")
 
 
 def is_pg(conn) -> bool:
@@ -468,7 +539,8 @@ def claim_next_pg(conn: Any, device_id: str, lease_id: str,
             conn.rollback()
             return None
         intent = dict(zip(PG_CLAIM_COLS, row))
-        cur.execute(PG_CLAIM_UPDATE_SQL, (device_id, lease_id, lease_expires_at, intent["id"]))
+        cur.execute(PG_CLAIM_UPDATE_SQL, (device_id, lease_id, lease_expires_at,
+                                          datetime.now(timezone.utc).isoformat(), intent["id"]))
         if cur.rowcount == 0:
             conn.rollback()
             return None
@@ -499,8 +571,10 @@ def claim_next_sqlite(conn: sqlite3.Connection, device_id: str, lease_id: str,
         intent = dict(zip(INTENT_COLS, row))
         cur = conn.execute(
             "UPDATE application_intent SET state='claimed', device_id=?, lease_id=?, "
-            "lease_expires_at=? WHERE id=? AND state='queued'",
-            (device_id, lease_id, lease_expires_at, intent["id"]))
+            "lease_expires_at=?, attempts=attempts+1, claimed_at=? "
+            "WHERE id=? AND state='queued'",
+            (device_id, lease_id, lease_expires_at,
+             datetime.now(timezone.utc).isoformat(), intent["id"]))
         if cur.rowcount == 0:
             conn.rollback()
             return None
@@ -544,6 +618,12 @@ def create_pairing_code(conn: sqlite3.Connection, user_id: str, ttl_seconds: int
     )
     conn.commit()
     return {"code": code, "expires_at": expires_at.isoformat()}
+
+
+def get_pairing_code_user(conn: sqlite3.Connection, code: str) -> str | None:
+    """按配对码反查绑定用户（bridge 只带 code 时用）。不泄露码是否已消费。"""
+    row = conn.execute("SELECT user_id FROM pairing_codes WHERE code=?", (code,)).fetchone()
+    return row[0] if row else None
 
 
 def validate_pairing_code(conn: sqlite3.Connection, code: str, user_id: str) -> dict | None:
@@ -624,9 +704,10 @@ def pair_device(conn: sqlite3.Connection, code: str, user_id: str, pepper: str =
             conn.rollback()
             return {"status": "rejected", "code": "pairing_code_used"}
         conn.execute(
-            "INSERT INTO devices (device_id, user_id, token_hash, revoked, created_at) "
-            "VALUES (?,?,?,0,?)",
-            (device_id, user_id, token_hash, datetime.now(timezone.utc).isoformat()),
+            "INSERT INTO devices (device_id, user_id, token_hash, revoked, created_at, last_seen_at) "
+            "VALUES (?,?,?,0,?,?)",
+            (device_id, user_id, token_hash, datetime.now(timezone.utc).isoformat(),
+             datetime.now(timezone.utc).isoformat()),
         )
         conn.commit()
     except sqlite3.IntegrityError:
@@ -645,6 +726,27 @@ def find_device_by_token(conn: sqlite3.Connection, token: str, pepper: str = "")
     if not row:
         return None
     return {"device_id": row[0], "user_id": row[1], "revoked": row[2], "created_at": row[3]}
+
+
+def touch_device(conn: sqlite3.Connection, device_id: str) -> None:
+    """记录设备最近活动（claim/status/heartbeat）。"""
+    conn.execute(
+        "UPDATE devices SET last_seen_at=? WHERE device_id=? AND revoked=0",
+        (datetime.now(timezone.utc).isoformat(), device_id),
+    )
+    conn.commit()
+
+
+def get_active_device(conn: sqlite3.Connection, user_id: str) -> dict | None:
+    """取该用户最近活动的未撤销设备（用于 device_online / create 意图上下文）。"""
+    row = conn.execute(
+        "SELECT device_id, user_id, last_seen_at FROM devices "
+        "WHERE user_id=? AND revoked=0 ORDER BY COALESCE(last_seen_at, created_at) DESC LIMIT 1",
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return None
+    return {"device_id": row[0], "user_id": row[1], "last_seen_at": row[2]}
 
 
 def revoke_device(conn: sqlite3.Connection, device_id: str) -> bool:

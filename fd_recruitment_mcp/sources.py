@@ -58,16 +58,22 @@ DEFAULT_SOURCES: list[dict[str, Any]] = [
 
 
 def load_sources(yaml_path: Path | None = None) -> list[M.SourceSpec]:
-    """加载来源注册表。缺 `legal_basis` 的条目被拒绝（fail closed）。"""
+    """加载来源注册表。缺 `legal_basis` 的条目被拒绝（fail closed）。
+
+    PyYAML 缺失时**直接失败**（RuntimeError），不回退 DEFAULT_SOURCES：
+    注册表文件在场却读不懂，只可能是环境缺依赖，静默用内置矩阵等于用旧矩阵冒充注册表。
+    """
     path = yaml_path or SOURCES_YAML
     raw: list[dict[str, Any]] = []
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     if text.strip():
         try:
-            import yaml  # 可选：缺 yaml 时回退内置矩阵
-            raw = yaml.safe_load(text) or []
-        except ImportError:
-            raw = DEFAULT_SOURCES
+            import yaml
+        except ImportError as exc:  # 缺依赖不是「没配注册表」
+            raise RuntimeError(
+                "PyYAML is required for source registry (fail-closed): pip install pyyaml"
+            ) from exc
+        raw = yaml.safe_load(text) or []
     else:
         raw = DEFAULT_SOURCES
     out: list[M.SourceSpec] = []
@@ -126,7 +132,14 @@ def _blank(**kw) -> dict[str, Any]:
 
 
 def extract_boss_paste(text: str, captured_at: str | None = None) -> dict[str, Any]:
-    """从 BOSS 粘贴文本保守抽取 title/company/location/salary_text/description。"""
+    """DEPRECATED: use fd_recruitment_mcp.compat_entry.extract_manual_paste
+
+    从 BOSS 粘贴文本保守抽取 title/company/location/salary_text/description。
+
+    只认「公司：/城市：/薪资：」带标签的旧版式，对真实 BOSS 详情页（无标签、
+    压行 meta）抽不全 —— 保留本函数仅为 `server._draft_from` 的兼容调用与行为不回退；
+    新代码一律走 `compat_entry.extract_manual_paste`（本 change tasks.md 2.1）。
+    """
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     title = lines[0] if lines else None
     company = re.search(r"公司[：:]\s*(.+)", text)
