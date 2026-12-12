@@ -90,3 +90,16 @@ tasks:
         kind: command-succeeds
         command: /opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q
     cls: codeable
+  - id: "8.1"
+    kind: implement
+    role: tide-implementer
+    change: career-wave1-compat-entry
+    needs: ["3.1"]
+    files:
+      - fd_recruitment_mcp/compat_entry.py
+      - tests/test_career_compat_entry.py
+    acceptance:
+      - id: round4-findings-closed
+        kind: command-succeeds
+        command: /opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q
+    cls: codeable
