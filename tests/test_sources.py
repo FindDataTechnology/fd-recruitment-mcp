@@ -34,11 +34,25 @@ def test_load_sources_reads_yaml_registry(tmp_path):
     assert all(e["legal_basis"] != rows[0].legal_basis for e in S.DEFAULT_SOURCES)
 
 
-def test_load_sources_fails_closed_when_pyyaml_missing(monkeypatch):
-    """PyYAML 缺失 → RuntimeError(fail-closed)，绝不静默回退内置矩阵。"""
+def test_load_sources_fails_closed_when_pyyaml_missing(tmp_path, monkeypatch):
+    """PyYAML 缺失 → RuntimeError(fail-closed)，绝不静默回退内置矩阵。
+
+    自带非空 YAML 夹具：判事对象就是 spec 场景本身「注册表文件在场、依赖不可用」，
+    不依赖仓内 sources.yaml 当前是否非空（默认路径解析由 seven_modes 用例覆盖）。
+    若改回「缺依赖 → DEFAULT_SOURCES」，本用例在真实非空文件上必红。
+    """
+    present = tmp_path / "sources.yaml"
+    present.write_text(
+        "- source: boss\n"
+        "  mode: manual_paste\n"
+        "  operator: system\n"
+        "  status: available\n"
+        "  auth: none\n"
+        '  legal_basis: "在场-但读不懂"\n',
+        encoding="utf-8")
     monkeypatch.setitem(sys.modules, "yaml", None)  # import yaml 触发 ImportError
     with pytest.raises(RuntimeError, match="PyYAML is required"):
-        S.load_sources()
+        S.load_sources(present)
 
 
 def test_pyproject_declares_pyyaml_dependency():
