@@ -19,8 +19,8 @@
 SEO 与法务页脚）在 `_clean_lines` 就截断：那一整段是站点铬，不是职位描述，混进 description
 会把 BOSS 运营方（北京华品博睿）的法律全称写成雇主的公司名（review M2'）。
 只贴「职位描述」块的 JD-only 形态没有可核标题/薪资，宁缺不假 → 结构化拒绝，不硬凑假岗位；
-猎头帖「客户公司：某知名…」是脱敏客户名，不推定法律主体，城市只粘在该行尾部时按不推定留
-null（裁决记录，见 tests 的 REAL_PAGES 注释）。
+猎头帖「客户公司：某知名…深圳」是脱敏客户名，不推定法律主体（company 留 null），但其行尾
+粘着的招聘城市是页面明写的，按已知地名表取（表外留 null，见 `_CITY_NAMES`）。
 """
 from __future__ import annotations
 
@@ -102,6 +102,19 @@ _ASCII_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+#./]*$")
 _SKILL_BLOCKING_PUNCT_RE = re.compile(r"[。；;，,：:、（）()]")
 #: 猎头帖的客户名行（「客户公司：某知名通信公司深圳 经验不限 本科」）：版式元信息，不是正文
 _CLIENT_COMPANY_RE = re.compile(r"^客户公司\s*[：:]")
+
+#: 猎头帖客户行尾可能粘着的城市（「客户公司：某知名通信公司深圳」）。
+#: **只认表内地名**：表外留 null，不按字面猜城市（宁缺不假）。覆盖常见招聘城市即可，
+#: 表越宽越容易把客户名尾巴误当地名，故不做全量行政区划。
+_CITY_NAMES = frozenset({
+    "北京", "上海", "广州", "深圳", "杭州", "成都", "武汉", "南京", "西安", "苏州",
+    "长沙", "郑州", "重庆", "天津", "厦门", "合肥", "青岛", "珠海", "东莞", "佛山",
+    "宁波", "无锡", "济南", "福州", "大连", "沈阳", "昆明", "南昌", "贵阳", "石家庄",
+    "太原", "哈尔滨", "长春", "南宁", "海口", "兰州", "乌鲁木齐", "呼和浩特", "银川",
+    "西宁", "拉萨", "香港", "澳门", "台北", "中山", "惠州", "江门", "汕头", "温州",
+    "嘉兴", "绍兴", "金华", "泉州", "烟台", "潍坊", "威海", "徐州", "常州", "南通",
+    "洛阳", "绵阳", "柳州", "桂林", "三亚", "保定", "唐山", "廊坊", "淄博", "芜湖",
+})
 
 #: 公司名常见词（只用来定位公司名所在行，不参与主体锚推定）
 _COMPANY_HINTS = (
@@ -330,6 +343,24 @@ def _is_bare_city(token: str) -> bool:
                 or _is_company_meta_line(token) or _is_location_line(token))
 
 
+def _client_line_city(token: str) -> str | None:
+    """猎头帖「客户公司：<脱敏客户名><城市>」行尾的城市；表外地名一律 null。
+
+    客户名是脱敏的（「某知名通信公司」），拿不到可核法律主体，**但城市是页面上明写的**
+    （review 3.1 round2 S1：job2/job3 的深圳因此被丢，五字段不齐）。这里只做「已知城市名
+    后缀」这一种切法：客户名尾巴不在地名表里就返回 None，绝不按字面长短猜。
+    """
+    compact = (token or "").strip()
+    m = _CLIENT_COMPANY_RE.match(compact)
+    if m is None:
+        return None
+    body = compact[m.end():].strip()
+    for city in sorted(_CITY_NAMES, key=len, reverse=True):
+        if body.endswith(city) or body.endswith(city + "市"):
+            return city
+    return None
+
+
 def _pick_location(meta: list[str], lines: list[str], start: int,
                    window_end: int) -> str | None:
     """Boss 有区时给「城市·区」；无区时只给城市（「北京」），此时版式里没有分隔符可依。
@@ -337,7 +368,13 @@ def _pick_location(meta: list[str], lines: list[str], start: int,
     扫描窗**只到公司名/公司块/正文首节为止**（`meta` 已按窗切好）：正文里的
     「负责 南山区 商户拓展」与「工作地址」段不得冒充地点。城市兜底也只在窗内取纯中文短词。
     「深圳 南山区」空格形态要把城市补回去——单存「南山区」跨城重名，无法反推城市。
+    猎头帖的城市只粘在「客户公司：…」行尾、版式里没有独立地点行：按 `_CITY_NAMES`
+    切出已知地名（S1），表外留 null。
     """
+    for tok in meta:
+        client_city = _client_line_city(tok)
+        if client_city is not None:
+            return client_city
     for idx, tok in enumerate(meta):
         if not _is_location_line(tok):
             continue
