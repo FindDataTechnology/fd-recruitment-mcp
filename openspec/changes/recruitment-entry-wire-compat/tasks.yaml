@@ -1,0 +1,18 @@
+tasks:
+  - id: "1.1"
+    kind: implement
+    role: tide-implementer
+    change: recruitment-entry-wire-compat
+    files:
+      - fd_recruitment_mcp/server.py
+      - fd_recruitment_mcp/probe.py
+      - tests/test_career_compat_entry.py
+    acceptance:
+      - id: entry-wired
+        kind: file-contains
+        target: fd_recruitment_mcp/server.py
+        expect: "extract_manual_paste"
+      - id: preview-tests-green
+        kind: command-succeeds
+        command: /opt/homebrew/bin/python3 -m pytest tests/test_3_4_events.py tests/test_career_compat_entry.py -q
+    cls: codeable
