@@ -9,9 +9,11 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import compat_entry as CE
 from . import models as M
 from . import sources as S
 from . import intents as I
@@ -35,13 +37,93 @@ def _conn():
     return store.connect(os.environ.get("FD_RECRUITMENT_DB", "recruitment.db"))
 
 
+class _EntryRejected(Exception):
+    """manual_paste 的结构化拒绝（compat_entry 信封）：`_wrap` 原样透传，不改写成 invalid_payload。
+
+    compat_entry 的拒绝带 `code`（not_a_job_posting）、`hint`、`matched_markers` 与
+    `missing_signals`——这些是给用户的「为什么不像岗位」证据；压成通用 ValueError 会把
+    拒绝语义（可执行提示）丢掉。
+    """
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        super().__init__(str(payload.get("detail") or payload.get("code") or "rejected"))
+        self.payload = dict(payload)
+
+
 def _wrap(fn):
     try:
         return fn()
+    except _EntryRejected as e:
+        return e.payload
     except (M.ValidationError, ValueError) as e:
         return {"status": "rejected", "code": "invalid_payload", "detail": str(e)}
     except store.NotFound:
         return {"status": "not_found"}
+
+
+#: 旧版「公司：/城市：/薪资：」标签式短粘贴（compat_entry 之前的唯一可解析形态）。
+_LABEL_LINE_RE = re.compile(r"^(公司|城市|地点|地址|薪资)[：:]\s*(.*)$")
+
+
+def _layout_from_labeled_paste(text: str) -> str | None:
+    """旧标签式短粘贴 → 详情页版式（标题 / 薪资 / 地点 / 公司 / 职位描述 + 正文）。
+
+    只为让**同一条抽取器**（compat_entry.extract_manual_paste）也吃旧式短粘贴：
+    标签行按版式位重排、标签词去掉，正文原样接在「职位描述」之后。没有标签行返回 None
+    （原文不动，交抽取器原样判）。不在正文里找标签——正文开始的「地址：」不是版式元信息。
+    """
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    labels: dict[str, str] = {}
+    body: list[str] = []
+    title: str | None = None
+    for line in lines:
+        match = _LABEL_LINE_RE.match(line) if not body else None
+        if match is not None:
+            labels.setdefault(match.group(1), match.group(2).strip())
+            continue
+        if title is None:
+            title = line
+        else:
+            body.append(line)
+    if not labels:
+        return None
+    out: list[str] = [title] if title else []
+    location = labels.get("城市") or labels.get("地点") or labels.get("地址")
+    if labels.get("薪资"):
+        out.append(labels["薪资"])
+    if location:
+        out.append(location)
+    if labels.get("公司"):
+        out.append(labels["公司"])
+    if body:
+        out += ["职位描述", *body]
+    return "\n".join(out)
+
+
+def manual_paste_job(text: str, *, source: str = "boss") -> dict[str, Any]:
+    """manual_paste 的唯一抽取入口：`compat_entry.extract_manual_paste`。
+
+    生产入口（preview / probe）都走这里，判据才落在真正的判定环节——直接 import
+    compat_entry 的测试不算「入口已接线」。返回 JobPosting 载荷（含 job_id /
+    company_anchor / raw_hash）；文本不像岗位时抛 `_EntryRejected`，不产假岗位。
+
+    旧标签式短粘贴（「公司：/城市：/薪资：」）先归一到详情页版式再走同一抽取器；
+    `raw_hash` / `job_id` 一律取**用户原文**哈希——归一只是输入适配，不改写证据链。
+    """
+    result = CE.extract_manual_paste(text, source=source)
+    if result.get("status") != "ok":
+        normalized = _layout_from_labeled_paste(text)
+        if normalized is not None:
+            retry = CE.extract_manual_paste(normalized, source=source)
+            if retry.get("status") == "ok":
+                result = retry
+    if result.get("status") != "ok":
+        raise _EntryRejected(result)
+    post = dict(result["job"])
+    raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    post["raw_hash"] = raw_hash
+    post["job_id"] = raw_hash
+    return post
 
 
 def _draft_from(text: str, source: str, capture_mode: str) -> tuple[dict[str, Any], list[str]]:
@@ -52,7 +134,7 @@ def _draft_from(text: str, source: str, capture_mode: str) -> tuple[dict[str, An
             raise ValueError("no rows parsed from user export")
         post = jobs[0]
     elif source == "boss" and capture_mode == "manual_paste":
-        post = S.extract_boss_paste(text)
+        post = manual_paste_job(text, source="boss")
     elif source == "linkedin" and capture_mode == "manual_paste":
         post = S.extract_linkedin_paste(text)
     else:

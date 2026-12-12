@@ -1,6 +1,7 @@
 """§3.4 单测：投递事件幂等、证据必填、无代投工具。
 §3.5 验证：/health 返回工具数，MCP tools/list 含六个工具。
 """
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -12,6 +13,12 @@ import pytest
 from fd_recruitment_mcp import server, store
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fd_recruitment_mcp" / "fixtures"
+CORE_FIELDS = ("title", "company_display_name", "location", "salary_text", "description")
+_ROOT = Path(__file__).resolve().parents[1]
+#: 真页 innerText（verifier 抓取、未手工整理）：随 career-wave1-compat-entry 归档带日期前缀
+_EVIDENCE_HITS = sorted((_ROOT / "openspec" / "changes").glob(
+    "**/*career-wave1-compat-entry*/notes/evidence-20261212"))
+EVIDENCE = _EVIDENCE_HITS[0] if _EVIDENCE_HITS else None
 
 
 @pytest.fixture(autouse=True)
@@ -20,11 +27,52 @@ def _db(tmp_path, monkeypatch):
 
 
 def _seed_job() -> str:
-    text = (FIXTURES / "boss_paste.txt").read_text(encoding="utf-8")
+    """用真实详情页版式落一条岗位：preview 走 server 入口（不是直接 import 抽取器）。"""
+    text = (FIXTURES / "boss_job_page_paste.txt").read_text(encoding="utf-8")
     p = server.preview_job_posting(text, "boss", "manual_paste")
+    assert p["status"] == "ok", p
+    for field in CORE_FIELDS:
+        assert p["job"].get(field), f"{field} 必须非空，实际 {p['job'].get(field)!r}"
+    assert p["missing"] == [], "真页五字段齐 → missing 必须为空"
     imp = server.import_job_posting(p["draft_id"], confirm=True)
     assert imp["status"] == "ok"
     return imp["job_id"]
+
+
+def test_preview_real_page_five_fields():
+    """真页 fixture 走 server.preview_job_posting：五字段齐、锚不推定、哈希取原文。"""
+    text = (FIXTURES / "boss_job_page_paste.txt").read_text(encoding="utf-8")
+    p = server.preview_job_posting(text, "boss", "manual_paste")
+    assert p["status"] == "ok", p
+    job = p["job"]
+    for field in CORE_FIELDS:
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+    assert job["company_anchor"] == "unresolved", "只有品牌名时不得推定法律主体"
+    assert job["capture_mode"] == "manual_paste"
+    assert job["raw_hash"] == hashlib.sha256(text.encode("utf-8")).hexdigest(), \
+        "raw_hash 必须是用户原文哈希（入口不得改写证据链）"
+    assert p["draft_id"] and p["expires_at"], "ok 信封契约（draft_id/expires_at）"
+
+
+def test_preview_full_boss_page_no_recruiter_card_in_description():
+    """抓取原文（232 行整页 innerText）过 server 入口：五字段齐、HR 名片不进正文。
+
+    判据域：description 出现「刚刚活跃 / 猎头顾问 / 今日活跃」说明页尾招聘者卡没切，
+    下游会把 HR 头衔读成岗位、把 HR 所在公司当成雇主。
+    """
+    if EVIDENCE is None:
+        pytest.fail("真实页证据未入库（openspec/changes/**/evidence-20261212/job1_full.txt）")
+    text = (EVIDENCE / "job1_full.txt").read_text(encoding="utf-8")
+    p = server.preview_job_posting(text, "boss", "manual_paste")
+    assert p["status"] == "ok", p
+    job = p["job"]
+    for field in CORE_FIELDS:
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+    desc = job["description"]
+    polluters = [w for w in ("刚刚活跃", "猎头顾问", "今日活跃") if w in desc]
+    assert not polluters, f"招聘者卡词混进了 description：{polluters} / {desc[-60:]!r}"
+    assert desc.lstrip().startswith("职位描述"), f"正文必须从正文标题起：{desc[:30]!r}"
+    assert "能独立负责项目" in desc, "名片切多了，正文收尾被吃掉"
 
 
 # ---- 3.4: 事件重复（幂等） ----
@@ -83,6 +131,10 @@ def test_health_returns_tool_count():
 # ---- 3.5: MCP tools/list 含六个工具 ----
 
 def test_mcp_tools_list_has_six_tools():
+    # 传输面依赖可选 extra（pyproject `[project.optional-dependencies].mcp`）：
+    # 本机没装 fastmcp 时 build_mcp() 根本 import 不了，跳过而不是把「没装依赖」记成产品红。
+    # CI 用 `pip install -e '.[mcp,dev]'` 装齐后本用例真跑。
+    pytest.importorskip("fastmcp", reason="可选依赖 fastmcp（extras: mcp）未安装")
     import asyncio
     mcp = server.build_mcp()
     from fastmcp import FastMCP
@@ -97,6 +149,9 @@ def test_mcp_tools_list_has_six_tools():
 
 def test_mcp_tools_list_via_http(tmp_path, monkeypatch):
     """起一个 HTTP server，initialize + tools/list 拿到六个工具。"""
+    pytest.importorskip("fastmcp", reason="可选依赖 fastmcp（extras: mcp）未安装")
+    pytest.importorskip("uvicorn", reason="可选依赖 uvicorn（extras: mcp）未安装")
+    pytest.importorskip("httpx", reason="可选依赖 httpx（extras: dev）未安装")
     import threading
     import uvicorn
     from starlette.responses import JSONResponse

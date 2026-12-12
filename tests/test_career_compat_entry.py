@@ -8,6 +8,7 @@
 判据来源：career.yaml us-a-fetch-truth / us-h-seeker-choose-path 的 acceptance，
 以及本 change tasks.md 1.1–1.3。
 """
+import hashlib
 import sys
 from pathlib import Path
 
@@ -18,9 +19,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fd_recruitment_mcp import compat_entry as C
 from fd_recruitment_mcp import models as M
 from fd_recruitment_mcp import paths as P
+from fd_recruitment_mcp import probe
+from fd_recruitment_mcp import server
+from fd_recruitment_mcp import sources as S
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fd_recruitment_mcp" / "fixtures"
 CORE_FIELDS = ("title", "company_display_name", "location", "salary_text", "description")
+
+
+@pytest.fixture(autouse=True)
+def _db(tmp_path, monkeypatch):
+    """server 入口会落预览草稿：全部用例用临时库，绝不写仓内 recruitment.db。"""
+    monkeypatch.setenv("FD_RECRUITMENT_DB", str(tmp_path / "rec_compat.db"))
 
 AD_TEXT = """【限时福利】0 基础转行数据分析，3 天体验课免费领！
 扫码加微信，回复「转型」领取资料包，名额有限。
@@ -457,9 +467,11 @@ def test_path_rejects_non_bool():
 # innerText，未手工整理）。判据必须在这两份真实数据上红过、修后才绿。
 
 _ROOT = Path(__file__).resolve().parents[1]
-#: 实页证据跟着 change 目录走：归档后 change 会移到 openspec/changes/archive/，按名字兜住
+#: 实页证据跟着 change 目录走：归档后 change 会移到 openspec/changes/archive/ 并加日期前缀
+#: （`2026-12-12-career-wave1-compat-entry`），按名字兜住——`*` 不能省：精确名 glob 会漏掉
+#: 归档目录，整批真页判据静默 skip（criterion-must-fire：判据没在真实数据上跑过一次）。
 _EVIDENCE_HITS = sorted((_ROOT / "openspec" / "changes").glob(
-    "**/career-wave1-compat-entry/notes/evidence-20261212"))
+    "**/*career-wave1-compat-entry*/notes/evidence-20261212"))
 EVIDENCE = _EVIDENCE_HITS[0] if _EVIDENCE_HITS else (
     _ROOT / "openspec" / "changes" / "career-wave1-compat-entry"
     / "notes" / "evidence-20261212")
@@ -1527,6 +1539,83 @@ def test_trailing_body_sentence_after_page_footer_kept():
         assert marker not in desc, f"页脚 {marker!r} 被连带回收进正文"
 
 
+# ── 入口接线判据（openspec: recruitment-entry-wire-compat 1.1）─────────────────
+# 判据域：生产入口（server.preview_job_posting / probe.run）必须真的走 compat_entry，
+# 不是「新函数有测试、旧入口还是旧抽取器」。直接 import compat_entry 的用例不算接线证据。
+
+def test_server_entry_uses_compat_extractor():
+    """入口与抽取器逐字段对拍：preview 的 job 必须等于 extract_manual_paste 的 job。"""
+    text = _read_fixture("boss_job_page_paste.txt")
+    res = C.extract_manual_paste(text)
+    p = server.preview_job_posting(text, "boss", "manual_paste")
+    assert p["status"] == "ok", p
+    for field in (*CORE_FIELDS, "company_anchor", "raw_hash", "job_id",
+                  "salary_min", "salary_max"):
+        assert p["job"][field] == res["job"][field], \
+            f"{field} 与 compat_entry 不一致：入口没走新抽取器"
+
+
+def test_server_entry_does_not_call_deprecated_extractor(monkeypatch):
+    """接线反证：把 deprecated 抽取器换成炸弹，preview 仍须绿——旧调用点已断。"""
+
+    def boom(*_a, **_kw):
+        raise AssertionError("生产入口仍在调用 deprecated extract_boss_paste")
+
+    monkeypatch.setattr(S, "extract_boss_paste", boom)
+    p = server.preview_job_posting(_read_fixture("boss_job_page_paste.txt"), "boss",
+                                   "manual_paste")
+    assert p["status"] == "ok", p
+    assert p["job"]["title"] == "高级后端工程师"
+
+
+def test_probe_does_not_call_deprecated_extractor(monkeypatch):
+    """探针同一条入口：deprecated 抽取器被换成炸弹时 probe.run 仍须四态全 0。"""
+
+    def boom(*_a, **_kw):
+        raise AssertionError("探针仍在调用 deprecated extract_boss_paste")
+
+    monkeypatch.setattr(S, "extract_boss_paste", boom)
+    results, rc = probe.run()
+    assert rc == 0, results
+    assert results[0] == ("boss manual_paste available", 0)
+
+
+def test_ad_text_rejected_through_server_entry():
+    """反例走入口：广告文本 → 结构化拒绝（code/hint 透传），不产草稿、不留假岗位。"""
+    p = server.preview_job_posting(AD_TEXT, "boss", "manual_paste")
+    assert p["status"] == "rejected", p
+    assert p["code"] == "not_a_job_posting", "拒绝码必须透传抽取器的结构化码"
+    assert p.get("hint"), "拒绝必须带可执行提示"
+    assert "job" not in p and "draft_id" not in p, "拒绝时不得产出草稿或岗位载荷"
+
+
+def test_labeled_paste_entry_diffs_from_deprecated_extractor():
+    """旧标签式短粘贴：入口与 deprecated 抽取器的差异清单（显式对照，防静默回退）。
+
+    旧 extract_boss_paste：title=首行；description=逐行 lines[1:]——把「公司：字节跳动 /
+    城市：北京 / 薪资：薪资面议」三条版式元信息当正文；salary_text 保留「薪资面议」原文。
+    新入口（compat_entry + 标签归一）：description 从「职位描述」起、只含正文；面议 →
+    salary_text null（未知不伪装成已知）；raw_hash 仍取原文哈希，两版口径一致。
+    """
+    text = _read_fixture("boss_paste.txt")
+    old = S.extract_boss_paste(text)
+    p = server.preview_job_posting(text, "boss", "manual_paste")
+    assert p["status"] == "ok", p
+    new = p["job"]
+
+    assert old["description"].startswith("公司：字节跳动"), "旧版把元信息行当正文（对照基线）"
+    assert new["description"].startswith("职位描述"), new["description"][:40]
+    assert "公司：字节跳动" not in new["description"]
+    assert "薪资：薪资面议" not in new["description"]
+    assert old["salary_text"] == "薪资面议" and new["salary_text"] is None
+    assert new["title"] == "高级后端工程师"
+    assert new["company_display_name"] == "字节跳动" and new["location"] == "北京"
+    assert new["company_anchor"] == "unresolved"
+    assert new["raw_hash"] == hashlib.sha256(text.encode("utf-8")).hexdigest(), \
+        "标签归一只是输入适配：证据哈希必须取用户原文"
+    assert old["raw_hash"] == new["raw_hash"], "新旧哈希口径一致（同原文同哈希）"
+
+
 # ── 验证记录（career-wave1-compat-entry 8.1 round4 · 2026-12-12 · 纯注释）────────
 # card: bl-career-wave1-compat-entry--8.1  kind=implement  gate=round4-findings-closed
 # 基线: 77180bb1d70d8ffdbf33bc6498090db0b1dd760d  branch=integrate/recruitment-boss
@@ -1690,4 +1779,26 @@ def test_trailing_body_sentence_after_page_footer_kept():
 #   R4 正文开头元信息行         → 1 failed  test_description_never_opens_with_meta_rows
 #   R5 行业词不当公司名         → 1 failed  test_company_block_industry_word_never_becomes_company
 #   R6 公司块下方时切断正文     → 3 failed  块下方两条 + 品牌块一条
+# 本条只记证据，不参与任何用例；删除它不影响红绿。
+
+# ── 验证记录（recruitment-entry-wire-compat 1.1 实施岗回合 · 2026-12-12 · 纯注释）────
+# card: bl-recruitment-entry-wire-compat--1.1  kind=implement
+# 基线: 2d6035fbe9142949bf7db56438c52af52ba0bfcd  branch=integrate/recruitment-boss
+# 复跑: /opt/homebrew/bin/python3 -m pytest tests/test_3_4_events.py \
+#         tests/test_career_compat_entry.py -q  → 137 passed, 2 skipped（rc=0）
+#       /opt/homebrew/bin/python3 /tmp/entry-wire-accept.py → ALL PASS（接线前 3 FAIL/1 PASS）
+#       FD_RECRUITMENT_DB=/tmp/x.db python3 -m fd_recruitment_mcp.probe → 四态全 exit=0
+# 红绿矩阵（/tmp 副本逐处回退，主线未动）：
+#   R1 _draft_from 分支回退成 S.extract_boss_paste → 8 failed（入口对拍/反证/广告/真页两条
+#      + 两条事件用例因 _seed_job 真页五字段而红）
+#   R2 probe 回退成 S.extract_boss_paste           → 1 failed（test_probe_does_not_call_…）
+#   R3 去掉标签式短粘贴归一（manual_paste_job 的 retry）→ 7 failed（含 test_e2e 5 条：
+#      仓内 boss_paste.txt 是标签式短粘贴，旧版式不能因接线被静默丢掉）
+# 旁证（非本卡判据）：
+#   EVIDENCE glob 原为 `**/career-wave1-compat-entry/...`，归档目录改名
+#   `2026-12-12-career-wave1-compat-entry` 后 39 条真页用例全部静默 skip；改成
+#   `**/*career-wave1-compat-entry*/...` 后 39 条真跑且全绿（8 份 innerText × 五字段/名片词）。
+# 环境：fastmcp / uvicorn 属可选 extra（pyproject `[project.optional-dependencies].mcp`），
+#   本机未装 → §3.5 两条传输用例 importorskip（CI `pip install -e '.[mcp,dev]'` 后真跑）；
+#   tests/test_server_tools.py 同因 3 条红（不在本卡车道，未改）。
 # 本条只记证据，不参与任何用例；删除它不影响红绿。
