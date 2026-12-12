@@ -7,5 +7,5 @@
   - **波及核查**：`S.extract_boss_paste` 生产调用点已清零（preview/probe 均切）；`sources.py:134` 仅剩 `tests/test_sources.py` 直调（旧版式行为契约）；标死/删除需改 `sources.py`，不在本卡白名单 → 报回调度岗另开卡。
   - **旁证缺陷（已在本卡白名单内修掉）**：`test_career_compat_entry.py` 的 EVIDENCE glob 精确匹配 `career-wave1-compat-entry`，归档改名 `2026-12-12-…` 后 39 条真页用例全部静默 skip；改 `*career-wave1-compat-entry*` 后 39 条真跑全绿。
 
-- [ ] 2.1 审核岗：入口接线审查（信封对齐完整性、旧调用点清场、判据经 server 入口） — **verify**: pytest 双文件绿 + 审核结论落台账
-- [ ] 3.1 验证岗：真跑 preview_job_posting 端到端 + b7 四判据复核 — **verify**: /tmp/entry-wire-accept.py rc=0
+- [x] 2.1 审核岗：入口接线审查（信封对齐完整性、旧调用点清场、判据经 server 入口） — **verify**: pytest 双文件绿 + 审核结论落台账
+- [x] 3.1 验证岗：真跑 preview_job_posting 端到端 + b7 四判据复核 — **verify**: /tmp/entry-wire-accept.py rc=0
