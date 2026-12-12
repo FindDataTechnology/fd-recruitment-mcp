@@ -107,13 +107,18 @@ _FOOTER_EXACT = frozenset({
 #: 只收「JD 里不会出现」的短语——`违法和不良信息举报` / `Copyright` 裸词曾把一条内容安全
 #: 运营 / 版权法务的真实 JD 整段截掉（review 3.1 round3 M1），已收窄到页脚限定形态
 _FOOTER_SUBSTR = (
-    "BOSS直聘严禁用人单位", "jubao@kanzhun.com", "Copyright ©", "Copyright©", "京ICP",
+    "BOSS直聘严禁用人单位", "jubao@kanzhun.com", "Copyright ©", "Copyright©",
     "页面更新时间", "北京华品博睿网络技术有限公司",
 )
+#: 备案号形态（「京ICP备14013441号-5」）：ICP 只认**带注册号**的形态。
+#: 裸「京ICP」会把合规岗正文（「负责京ICP备案与增值电信业务许可证办理」）当页脚截断，
+#: 整段 description 只剩「职位描述」——五字段 gate 仍绿，属假成功 + 数据丢失（round4）。
+_ICP_NUMBER_RE = re.compile(r"京ICP\s*[备]?\s*\S*\d+")
 #: 弱标记：与页脚「形状」（邮箱 / 网址 / 备案号）同现时才算页脚。
 #: 单看「违法和不良信息举报」会把「负责违法和不良信息举报的受理与研判」这条真 JD 截掉
 _FOOTER_WEAK_SUBSTR = ("违法和不良信息举报", "举报邮箱", "未成年人举报")
-_FOOTER_SHAPE_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://|京ICP|备案")
+_FOOTER_SHAPE_RE = re.compile(
+    rf"[\w.+-]+@[\w-]+\.[\w.]+|https?://|{_ICP_NUMBER_RE.pattern}")
 #: 猎头帖/直招帖页尾的招聘者卡（人物名 / 活跃状态 / 公司 / 「·」 / 头衔）：
 #: 是页面铬，不是职位描述。留在 description 里会让下游把招聘者头衔（「产品研发经理」
 #: 「猎头顾问」）读成岗位、把 HR 所在公司当成雇主（review 3.1 round3 M2）。
@@ -238,6 +243,19 @@ def _is_chrome_line(line: str) -> bool:
     return compact in _CHROME_LINES or _is_benefit_blob(compact)
 
 
+#: 正文性版式：编号/项目符号开头，或句末带标点。
+#: 页脚行是「无编号无标点 + 形状」；正文 bullet 即使同现弱标记 + 页脚形状
+#: （「1. 负责维护举报邮箱 jubao@company.cn 的受理流程；」）也不得整段截断（round4 实锤第三例）。
+_BODY_LAYOUT_START_RE = re.compile(r"^(?:\d+\s*[.、)）]|[-•*·]\s+)")
+_BODY_LAYOUT_END = ("。", "；", ";", "，", ",", "、", "！", "!", "？", "?")
+
+
+def _looks_like_body_layout(compact: str) -> bool:
+    """这一行是正文版式（编号条目 / 项目符号 / 句末标点）而不是页脚行。"""
+    return bool(_BODY_LAYOUT_START_RE.match(compact)) \
+        or compact.endswith(_BODY_LAYOUT_END)
+
+
 def _is_footer_start(line: str) -> bool:
     """页面尾部的起点行（竞争力卡 / 安全提示 / 推荐位 / 法务与 SEO 页脚）。"""
     compact = re.sub(r"\s+", " ", (line or "").strip())
@@ -246,6 +264,12 @@ def _is_footer_start(line: str) -> bool:
     if compact in _FOOTER_EXACT:
         return True
     if any(marker in compact for marker in _FOOTER_SUBSTR):
+        return True
+    # 页脚标记只认「无编号、无句末标点 + 页脚形状」：合规岗正文里的
+    # 「京ICP备案」「ICP 备案 + 举报」「举报邮箱 + 邮箱」都带编号/句末标点，属正文（round4）。
+    if _looks_like_body_layout(compact):
+        return False
+    if _ICP_NUMBER_RE.search(compact):
         return True
     if any(marker in compact for marker in _FOOTER_WEAK_SUBSTR) \
             and _FOOTER_SHAPE_RE.search(compact):
@@ -277,7 +301,15 @@ def _is_recruiter_card_part(line: str) -> bool:
     if _is_recruiter_marker(line):
         return True
     if len(compact) > 20:
-        return False
+        # 长公司名（「深圳市泓森绿色科技发展集团股份有限公司华南分公司」）仍是名片内的
+        # 公司行：放行条件是显式公司名信号（法律后缀 / 公司提示词）且不是介绍句。
+        # 正文长句通常带句末标点或「我们 / 是一家」类介绍词，不会通过（round4 S1）。
+        if len(compact) > 40:
+            return False
+        if any(marker in compact for marker in _SENTENCE_MARKERS):
+            return False
+        return bool(_LEGAL_SUFFIX_RE.search(compact)
+                    or any(hint in compact for hint in _COMPANY_HINTS))
     if compact.endswith(("。", "；", ";", "，", ",")):
         return False
     if re.match(r"^\d+\s*[.、)）]", compact):
@@ -442,6 +474,9 @@ def _is_bare_city(token: str) -> bool:
         return False
     if _STAGE_LINE_RE.match(token):
         return False
+    # 福利词（「五险一金」）是纯中文短词，会整行落进兜底筛里冒充城市（round4 S3）
+    if any(benefit in token for benefit in _BENEFIT_TOKENS):
+        return False
     return not (_is_tag_line(token) or _is_salary_line(token)
                 or _is_company_meta_line(token) or _is_location_line(token))
 
@@ -525,7 +560,13 @@ def _is_company_slot_ascii_brand(line: str, following: str | None) -> bool:
         return False
     if following is None:
         return False
-    return following.rstrip("：:").strip() in _BODY_HEADINGS
+    follow = following.rstrip("：:").strip()
+    if follow in _BODY_HEADINGS:
+        return True
+    # 公司块版式（公司名 / 行业 / 融资 / 规模）：下一行是行业、融资阶段或规模行时，
+    # ASCII 品牌同样在「公司名位」，不是正文技能词（round4 S2：公司块 IBM 丢公司）
+    return _is_company_meta_line(following) or _is_industry_token(follow) \
+        or bool(_STAGE_LINE_RE.match(re.sub(r"\s+", "", follow)))
 
 
 def _is_candidate_company_line(line: str, following: str | None = None) -> bool:
@@ -671,9 +712,12 @@ def _pick_block_company(lines: list[str], block: int) -> tuple[str | None, int |
             return None, None
         if _looks_like_legal_name(line):
             return line.strip(), idx
-        # 品牌名兜底同样要过「像公司名」守卫：地址行/标签行/整句不得冒充公司（review M2-G）
+        # 品牌名兜底同样要过「像公司名」守卫：地址行/标签行/整句不得冒充公司（review M2-G）。
+        # following 必须传：块内版式的下一行（行业 / 融资 / 规模）是公司名位的信号，
+        # 漏传会让 ASCII 品牌（IBM）被当成技能标签丢掉（round4 S2）。
         if (idx == block + 1 and _has_scale_line_within(lines, idx)
-                and _is_candidate_company_line(line)):
+                and _is_candidate_company_line(
+                    line, lines[idx + 1] if idx + 1 < len(lines) else None)):
             return line.strip(), idx
         return None, None
     return None, None

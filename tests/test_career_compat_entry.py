@@ -1204,6 +1204,236 @@ def test_header_company_block_without_company_name_not_in_description():
         assert meta_word not in desc, f"公司块元信息 {meta_word!r} 混进了正文"
 
 
+# ── 8.1 round4 打回（页脚判据收窄 / 版式守卫 / S1–S3）· 2026-12-12 · card 8.1 ──────
+# 判据来源：card 8.1 的三条验收复现（A 合规岗 ICP / B ICP+举报 / C 举报邮箱正文行，
+# 与 /tmp/career-71-accept.py 的 B3/B4/B5 同文），以及同卡 S1–S3 的三条打回。
+
+#: A：合规岗 JD 首条写「京ICP备案」——裸「京ICP」曾把整段正文当页脚截掉
+ROUND4_COMPLIANCE_ICP_JD = """合规专员
+12-20K
+北京·朝阳区
+3-5年
+本科
+星盾科技
+职位描述
+1. 负责公司京ICP备案与增值电信业务许可证办理；
+2. 对接通信管理局完成年报；
+3. 输出合规月报。
+4. 负责互联网算法备案与安全评估。
+"""
+
+#: B：ICP 备案 + 违法信息举报同句——弱标记 + 裸「备案」形状曾把整段正文截掉
+ROUND4_ICP_REPORT_JD = """内容安全运营
+15-25K
+深圳·南山区
+3-5年
+本科
+南山某公司
+职位描述
+1. 负责产品 ICP 备案、违法和不良信息举报的对接与处理；
+2. 负责审核策略迭代。
+"""
+
+#: C：正文 bullet 自带「举报邮箱 + 真邮箱」——弱标记 + 邮箱形状曾把整段正文截掉
+ROUND4_REPORT_MAILBOX_JD = """合规专员
+12-20K
+北京·朝阳区
+3-5年
+本科
+星盾科技
+职位描述
+1. 负责维护举报邮箱 jubao@company.cn 的受理流程；
+2. 输出合规月报。
+"""
+
+
+@pytest.mark.parametrize("label,text,kept", [
+    ("compliance_icp", ROUND4_COMPLIANCE_ICP_JD,
+     ("京ICP备案", "增值电信业务许可证", "通信管理局", "合规月报", "算法备案")),
+    ("icp_plus_report", ROUND4_ICP_REPORT_JD,
+     ("ICP 备案", "违法和不良信息举报的对接与处理", "审核策略迭代")),
+    ("report_mailbox_bullet", ROUND4_REPORT_MAILBOX_JD,
+     ("jubao@company.cn", "受理流程", "合规月报")),
+])
+def test_compliance_jd_footer_words_keep_full_body(label, text, kept):
+    """round4 M1（8.1 验收 A/B/C）：合规岗正文提到 ICP 备案 / 举报邮箱时全文保留。
+
+    修前三条都得到 `description='职位描述'`：`_FOOTER_SUBSTR` 的裸「京ICP」与
+    `_FOOTER_SHAPE_RE` 的裸「备案」把首条 bullet 当页脚，整段 JD 丢失。五字段 gate
+    仍绿（description 非空），属假成功 + 数据丢失，只有内容断言能红。
+    """
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    for piece in kept:
+        assert piece in desc, f"[{label}] 正文被页脚误截：{desc!r}"
+
+
+def test_bare_icp_registration_number_line_still_truncated():
+    """round4 反向保护：页脚标记只认带注册号的形态——裸「京ICP备…号-5」行仍必须截。
+
+    收窄不能变成「ICP 页脚再也不截」：没有 Copyright 行兜底时，注册号行本身
+    就是页面法务页脚，不进 description。
+    """
+    text = """后端工程师
+15-18K
+深圳
+3-5年
+本科
+星火数据
+职位描述
+1. 负责服务端研发。
+京ICP备14013441号-5
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "负责服务端研发" in desc
+    assert "京ICP" not in desc, f"备案号行混进了正文：{desc!r}"
+
+
+def test_numbered_body_line_with_registration_number_kept():
+    """round4 版式守卫：正文 bullet 里维护 ICP 注册号（编号 + 句末标点）不按页脚截。
+
+    页脚 = 无编号无标点 + 形状；合规岗真实工作就是维护自家备案号（「负责京ICP备…号的
+    年审换证」），带编号与句末标点即正文版式。
+    """
+    text = """合规专员
+12-20K
+北京·朝阳区
+3-5年
+本科
+星盾科技
+职位描述
+1. 负责公司京ICP备14013441号-5 的年审换证；
+2. 输出合规月报。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "年审换证" in desc, f"正文里的备案号维护条目被截：{desc!r}"
+    assert "合规月报" in desc, f"后续正文被连带截掉：{desc!r}"
+
+
+def test_recruiter_card_long_company_name_never_reaches_description():
+    """round4 S1：超过 20 字的长公司名仍是名片内的公司行，不得残留在正文尾部。
+
+    修前名片回溯在长公司名（26 字）处断开，只切掉「刚刚活跃 / 招聘者」，
+    description 尾巴留下「深圳市…华南分公司」——下游会把它当正文/雇主线索。
+    """
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+星火数据
+职位描述
+1. 负责服务端研发；
+2. 参与稳定性建设。
+深圳市泓森绿色科技发展集团股份有限公司华南分公司
+刚刚活跃
+招聘者
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "深圳市泓森" not in desc, f"长公司名残留在正文尾部：{desc!r}"
+    assert "参与稳定性建设" in desc, f"切名片把真正文一起吃掉了：{desc!r}"
+
+
+def test_recruiter_card_relaxation_never_eats_intro_sentence():
+    """round4 S1 反向保护：长公司名放行不能把「我们是一家…」介绍句当名片切掉。"""
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+星火数据
+职位描述
+1. 负责服务端研发。
+我们是一家专注于企业数据服务的科技有限公司
+招聘者
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "我们是一家专注于企业数据服务的科技有限公司" in desc, (
+        f"介绍句被名片规则误切：{desc!r}")
+
+
+def test_ascii_brand_inside_company_block_kept_as_company():
+    """round4 S2：公司块里的纯 ASCII 品牌（IBM）是真公司名，不得被当技能标签丢掉。
+
+    修前 `_pick_block_company` 的品牌兜底漏传 `following`，`_is_skill_tag_line("IBM")`
+    直接判死 → `company_display_name=None`；块内下一行（规模/行业/融资）就是公司名位的信号。
+    """
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+职位描述
+1. 负责服务端研发。
+公司信息
+IBM
+10000人以上
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] == "IBM", "公司块里的 ASCII 品牌不是技能标签"
+    assert job["company_anchor"] == "unresolved", "只拿到品牌名，不得推定法律主体"
+    assert "IBM" not in job["description"], "品牌名不得漏进正文"
+
+
+def test_benefit_word_never_becomes_location():
+    """round4 S3：福利词「五险一金」不得落进地点兜底冒充城市。
+
+    修前无独立地点行时 `location='五险一金'`：纯中文 2–4 字整行落在 `_is_bare_city` 里。
+    """
+    text = """高级后端工程师
+20-40K
+3-5年
+本科
+五险一金
+星火数据
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] is None, "福利词冒充了地点"
+    assert res["job"]["company_display_name"] == "星火数据", "真公司名不得被跳过"
+
+
+# ── 验证记录（career-wave1-compat-entry 8.1 round4 · 2026-12-12 · 纯注释）────────
+# card: bl-career-wave1-compat-entry--8.1  kind=implement  gate=round4-findings-closed
+# 基线: 77180bb1d70d8ffdbf33bc6498090db0b1dd760d  branch=integrate/recruitment-boss
+# 复跑（gate 原样命令）: /opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q
+#   → 120 passed in 0.20s（111 旧条 + 9 条本轮新增）；advisory `tests/test_sources.py -q` → 26 passed。
+# 产品验收（b7 口径 12 项）: /opt/homebrew/bin/python3 /tmp/career-71-accept.py → rc=0
+#   RESULT: ALL PASS（修前 3 FAIL：B3 合规岗ICP备案 / B4 ICP备案+举报 / B5 正文举报邮箱行；
+#   9 PASS 零回归，A 证据集 polluted=0）。
+# 修前红（HEAD:fd_recruitment_mcp/compat_entry.py + 本文件，/tmp/r81 副本）:
+#   → 7 failed / 113 passed，红的正是 A/B/C 三条 + 编号版式 ICP + S1/S2/S3 七条断言。
+# 逐守卫红绿矩阵（/tmp/r81g 副本逐处回退，恢复后 120 passed；主线未动）：
+#   R1 去备案号强判定           → 1 failed（无 Copyright 的裸「京ICP备…号-5」行不再截）
+#   R2 去正文版式守卫           → 2 failed（A/B/C 合规岗正文 + 编号 ICP 正文条目）
+#   R3 名片长行全放行           → 1 failed（「我们是一家…」介绍句被当名片切掉）
+#   R4 去福利词排除             → 1 failed（五险一金当 location）
+#   R5 块内品牌兜底漏传 following → 1 failed（公司块 IBM 丢公司）
+#   R6 长公司名不放行           → 1 failed（26 字公司名残留正文尾部）
+# 修法落点（fd_recruitment_mcp/compat_entry.py）：
+#   :109 `_FOOTER_SUBSTR` 删裸「京ICP」；:116 `_ICP_NUMBER_RE`；:120 `_FOOTER_SHAPE_RE`
+#   的 `京ICP|备案` → `京ICP[备]?\S*\d+`；:249/:253 正文版式守卫（编号/项目符号开头或
+#   句末标点 → 正文不截，页脚=无编号无标点+形状），:259 `_is_footer_start` 接入；
+#   :286 `_is_recruiter_card_part` 放行长公司名（≤40 字 + 法律后缀/公司提示词，介绍句排除）；
+#   :551 `_is_company_slot_ascii_brand` 认公司块版式（行业/融资/规模）；:695 `_pick_block_company`
+#   :719 补传 following；:465 `_is_bare_city` 排除福利词。
+# 证据集复核：13 份真页 description 招聘者卡污染仍为 0（accept A 项）。
+# 未收口：本卡不 commit（tide 收口后统一提交），CI 未跑到，判事环记 unknown。
+# 本条只记证据，不参与任何用例；删除它不影响红绿。
+
 # ── 验证记录（career-wave1-compat-entry 7.1 重做 · 2026-12-12 · 纯注释）──────────
 # card: bl-career-wave1-compat-entry--7.1  kind=implement  gate=round3-findings-closed
 # 基线: 3a18ac7d8218d2647fbf6af7ead7a669ddb74b77  branch=integrate/recruitment-boss

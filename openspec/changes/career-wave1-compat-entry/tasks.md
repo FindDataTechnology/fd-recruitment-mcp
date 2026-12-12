@@ -118,3 +118,14 @@
     R5→1 failed、R6→1 failed、R7→1 failed；反向注入 R8（弱词入强表）/R9（全表后缀）/R10（删弱规则）各 1 failed。
   - 未收口：①「先合后审」是流程违反，代码层无从修，报回调度岗/主理人；②本卡不 commit，
     CI 未跑到 → 判事环记 unknown。
+
+- [x] 8.1 round-4 打回（修法参考（b7 /tmp 实证 111 测试全过）：`_FOOTER_SUBSTR` 删裸「京ICP」；`_FOOTER_SHAPE_RE` 的 `京ICP|备案` → `京ICP[备]?\S*\d+`；边界用例=弱标记+正文性邮箱不误截（参考句末标点/编号版式信号）；S2 疑似 :676 漏传 following 笔误；**版式守卫（b7 实锤第三例）**：弱标记+形状同现时，行以编号/项目符号开头或句末带标点 → 正文不截；页脚=无编号无标点+形状；验收三条复现：A 合规岗 ICP / B ICP+举报 / C 举报邮箱正文行；**验收脚本 `python3 /tmp/career-71-accept.py` 退出码 0 = 12 项全过（当前 3 FAIL 必须转绿、9 PASS 不许回归）；S2 再核：grep `_is_candidate_company_line(` 全部调用点比照 following 传参）（页脚判据收窄不彻底：`_FOOTER_SUBSTR` 裸「京ICP」/`_FOOTER_SHAPE_RE` 裸「备案」把合规岗正文当页脚截断→假成功+数据丢失；S1 长公司名名片残留/S2 公司块 IBM 丢公司/S3 五险一金当城市） — **verify**: 合规岗 JD（ICP备案/违法信息举报/算法备案）正文全文保留；页脚标记只认带注册号形态；S1-S3 能红用例
+  - 验证：`/opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q` → **120 passed in 0.20s**；
+    产品验收 `/opt/homebrew/bin/python3 /tmp/career-71-accept.py` → **rc=0 ALL PASS**（修前 3 FAIL：B3/B4/B5；9 PASS 零回归）。
+    红证（/tmp/r81 副本叠 `git show HEAD:fd_recruitment_mcp/compat_entry.py`）→ **7 failed / 113 passed**，
+    红的正是 A/B/C 三条 + 编号版式 ICP + S1/S2/S3。逐守卫回退矩阵（/tmp/r81g，恢复后 120 passed）：
+    R1 去备案号强判定 1 failed、R2 去正文版式守卫 2 failed、R3 名片长行全放行 1 failed、
+    R4 去福利词排除 1 failed、R5 块内品牌漏传 following 1 failed、R6 长公司名不放行 1 failed。
+    落点：`compat_entry.py:109` 删裸「京ICP」、`:116` `_ICP_NUMBER_RE`、`:120` 形状改注册号形态、
+    `:249/:253/:259` 版式守卫、`:286` 长公司名名片、`:551`/`:719` 公司块 ASCII 品牌 following、
+    `:465` 福利词不当城市。`grep _is_candidate_company_line(` 两处调用点均传 following。未收口：本卡不 commit，CI 记 unknown。
