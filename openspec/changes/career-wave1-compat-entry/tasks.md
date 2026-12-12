@@ -94,4 +94,27 @@
     早于审核卡创建），代码层无从修；②`description` 尾部仍带招聘者卡（「今日活跃 / 招聘者 / 猎头顾问」），
     与 M2' 同类但不在本卡四条之内，建议另立 Finding。
 
-- [ ] 7.1 第三轮 re-review 打回六条（MUST M1 footer 裸子串致整段 JD 丢失（收窄为举报邮箱/Copyright ©/京ICP备）；MUST M2 招聘者卡进 description（11/13 证据）；SHOULD S1 地点误收融资阶段词；S2 公司误收行业词；S3/S4 IBM 当标签/工作地址段混入） — **verify**: 每条转成能红用例；13 份证据逐条复核；review 重审 pass
+- [x] 7.1 第三轮 re-review 打回六条（MUST M1 footer 裸子串致整段 JD 丢失（收窄为举报邮箱/Copyright ©/京ICP备）；MUST M2 招聘者卡进 description（11/13 证据）；SHOULD S1 地点误收融资阶段词；S2 公司误收行业词；S3/S4 IBM 当标签/工作地址段混入） — **verify**: 每条转成能红用例；13 份证据逐条复核；review 重审 pass
+  - 验证：`/opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q` → **111 passed in 0.19s**（88 旧 + 23 新）。
+  - **修前红**：同一用例文件叠 `git show HEAD:fd_recruitment_mcp/compat_entry.py` 的副本 → **19 failed / 92 passed**，
+    红的正是 M1/M2/S1–S4 的 19 条新断言。
+  - **M1 footer 裸子串**：`_FOOTER_SUBSTR` 收窄为页脚限定形态（`jubao@kanzhun.com` / `Copyright ©` / `京ICP` /
+    `页面更新时间` / 华品博睿全称 / BOSS 反诈声明），并新增 `_FOOTER_WEAK_SUBSTR` + `_FOOTER_SHAPE_RE`：
+    弱标记（「违法和不良信息举报」「举报邮箱」）只有与邮箱/网址/备案号同现时才算页脚。修前两条真实岗位类输入
+    （内容安全运营首条写「负责违法和不良信息举报的受理与研判」、版权法务写「Copyright 合规」）
+    都得到 `description='职位描述'`（整段 JD 丢失）；修后两条正文完整保留。
+    反向保护两条：真页脚（BOSS 原样行 / 任意域名邮箱）仍截；弱词无页脚形状不截。
+  - **M2 招聘者卡**：`_clean_lines` 在页脚锚点之后按「活跃状态行 / 头衔行」回溯到名片首行整体切掉
+    （`_recruiter_card_start`，遇正文句子/编号条目/UI 行即停，且只在页尾 30 行内生效）。
+    修前 13 份证据里 **11 份** description 带卡片尾（job1 彭巍巍 / job2 谷女士 / job4 张涉…），修后 **0 份**；
+    并断言各页最后一条 JD 内容仍在（切名片未连带吃正文）。
+  - **S1–S4**：地点兜底改走 `_is_bare_city` 并补 `_STAGE_LINE_RE` 排除（「不需要融资」「天使轮」→ null）；
+    公司位排除行业分类值与「其他 X」桶（「互联网」「其他新能源」不再冒充公司，`星火数据` 取回）；
+    纯 ASCII 品牌紧邻正文小节标题时保留为 `company_display_name`（`IBM` + anchor unresolved）；
+    正文切片在「工作地址 / 工商信息 / 公司信息」前截断，块在正文上方且块内无公司名时正文从块后标题起。
+  - **S2 反向保护**：行业守卫不做全表后缀匹配——「新东方教育」这类真公司名仍取到（否则宁缺不假变宁缺全丢）。
+  - 逐守卫红绿矩阵（/tmp 副本逐处回退，每次清 `__pycache__` 且 `PYTHONDONTWRITEBYTECODE=1`；
+    主线未动，每轮恢复后 111 passed）：R1→2 failed、R2→10 failed、R3→2 failed、R4→2 failed、
+    R5→1 failed、R6→1 failed、R7→1 failed；反向注入 R8（弱词入强表）/R9（全表后缀）/R10（删弱规则）各 1 failed。
+  - 未收口：①「先合后审」是流程违反，代码层无从修，报回调度岗/主理人；②本卡不 commit，
+    CI 未跑到 → 判事环记 unknown。

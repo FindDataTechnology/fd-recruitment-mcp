@@ -18,9 +18,18 @@
 页面尾部（「竞争力分析」之后的排名卡 / 安全提示 / 公司介绍 / 工商信息 / 工作地址 / 推荐位 /
 SEO 与法务页脚）在 `_clean_lines` 就截断：那一整段是站点铬，不是职位描述，混进 description
 会把 BOSS 运营方（北京华品博睿）的法律全称写成雇主的公司名（review M2'）。
+页脚**之上**还挂着招聘者卡（人物名 / 刚刚活跃 / 公司 / 「·」 / 头衔）：整卡一起切掉，否则
+下游会把「产品研发经理」「猎头顾问」这类 HR 头衔读成岗位、把 HR 所在公司当成雇主（round3 M2）。
+页脚判据分强弱两档：弱标记（「违法和不良信息举报」「举报邮箱」）只有与页脚形状（邮箱 / 网址 /
+备案号）同现时才算页脚——裸子串会把「负责违法和不良信息举报的受理」这条真 JD 整段截掉（round3 M1）。
 只贴「职位描述」块的 JD-only 形态没有可核标题/薪资，宁缺不假 → 结构化拒绝，不硬凑假岗位；
 猎头帖「客户公司：某知名…深圳」是脱敏客户名，不推定法律主体（company 留 null），但其行尾
 粘着的招聘城市是页面明写的，按已知地名表取（表外留 null，见 `_CITY_NAMES`）。
+
+字段守卫都守「版式位置」而不是「词长得像」：地点兜底只认 `_is_bare_city`（融资阶段 / 行业词
+不得冒充城市，round3 S1）；公司位排除行业分类值（「互联网」「其他新能源」，round3 S2），但
+纯 ASCII 品牌（IBM / SAP）紧邻正文小节标题时保留为 `company_display_name`（round3 S3）；
+正文切片在「工作地址 / 工商信息 / 公司信息」等页面段前截断（round3 S4）。
 """
 from __future__ import annotations
 
@@ -73,10 +82,20 @@ _COMPANY_BLOCK_HEADINGS = frozenset({
 #: 正文小节标题（出现在公司名之后）；公司块标题同样不是公司名
 _SECTION_HEADINGS = frozenset({
     "职位描述", "职位详情", "岗位职责", "工作内容", "任职要求", "职位要求", "岗位要求",
-    "岗位亮点", "工作地址", "薪资范围", "福利待遇", "团队介绍",
+    "岗位亮点", "工作地址", "薪资范围", "福利待遇", "团队介绍", "工商信息",
     # 真实 JD 里最常见的小节名（「岗位概述」曾冒充地点兜底候选，review M1'）
     "岗位概述", "工作岗位要求", "工作职责",
 }) | _COMPANY_BLOCK_HEADINGS
+
+#: 正文之后才出现的页面段标题：这些段是雇主/站点信息区块，不是职位描述内容
+#: （「工作地址」段曾整段混进 description，把办公地址写成正文，review 3.1 round3 S4）
+_TRAILING_PAGE_HEADINGS = frozenset({"工作地址", "工商信息"})
+#: 真正的正文小节标题：公司块标题与页面段标题都不算（正文起点、裁尾都以此为准）
+_BODY_HEADINGS = _SECTION_HEADINGS - _COMPANY_BLOCK_HEADINGS - _TRAILING_PAGE_HEADINGS
+#: 正文切片里遇到就必须在它之前截断的页面段标题。
+#: 只收页面级的雇主/地址块：`公司介绍`/`公司简介` 在真实 JD 里也常是小节名，
+#: 一律当页面段截断会把「任职要求」等后续正文整段丢掉（test_company_intro_sentence 的契约）
+_CUT_PAGE_HEADINGS = _TRAILING_PAGE_HEADINGS | frozenset({"公司信息", "公司基本信息"})
 
 #: 页面尾部起点：从这里起到文件末都不是职位描述（review M2'）
 #: 整行相等才算的——这些是小节/卡片的独立标题行，正文出现同名句子时不会整行相等
@@ -84,11 +103,31 @@ _FOOTER_EXACT = frozenset({
     "竞争力分析", "BOSS 安全提示", "BOSS安全提示",
     "更多职位", "看过该职位的人还看了", "精选职位", "城市招聘 热门职位 推荐公司 热门企业",
 })
-#: 子串命中即截断：法务/举报/备案/SEO 页脚（BOSS 运营方的法律全称与地址都在这一段）
+#: 子串命中即截断：法务/举报/备案/SEO 页脚（BOSS 运营方的法律全称与地址都在这一段）。
+#: 只收「JD 里不会出现」的短语——`违法和不良信息举报` / `Copyright` 裸词曾把一条内容安全
+#: 运营 / 版权法务的真实 JD 整段截掉（review 3.1 round3 M1），已收窄到页脚限定形态
 _FOOTER_SUBSTR = (
-    "BOSS直聘严禁用人单位", "违法和不良信息举报", "Copyright", "京ICP",
+    "BOSS直聘严禁用人单位", "jubao@kanzhun.com", "Copyright ©", "Copyright©", "京ICP",
     "页面更新时间", "北京华品博睿网络技术有限公司",
 )
+#: 弱标记：与页脚「形状」（邮箱 / 网址 / 备案号）同现时才算页脚。
+#: 单看「违法和不良信息举报」会把「负责违法和不良信息举报的受理与研判」这条真 JD 截掉
+_FOOTER_WEAK_SUBSTR = ("违法和不良信息举报", "举报邮箱", "未成年人举报")
+_FOOTER_SHAPE_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+|https?://|京ICP|备案")
+#: 猎头帖/直招帖页尾的招聘者卡（人物名 / 活跃状态 / 公司 / 「·」 / 头衔）：
+#: 是页面铬，不是职位描述。留在 description 里会让下游把招聘者头衔（「产品研发经理」
+#: 「猎头顾问」）读成岗位、把 HR 所在公司当成雇主（review 3.1 round3 M2）。
+_RECRUITER_STATUS_RE = re.compile(
+    r"^(?:刚刚|今日|本周|本月|近\d+日|\d+日内|三天内)活跃$|^今日已沟通$"
+)
+#: 招聘者头衔行（整行相等才算；正文长句里出现的「招聘者」不受影响）
+_RECRUITER_ROLES = frozenset({
+    "招聘者", "猎头顾问", "猎头", "招聘专员", "招聘经理", "人事", "HR", "HRBP",
+})
+#: 名片最多回溯几行（人物名 / 活跃 / 公司 / 「·」 / 头衔）
+_RECRUITER_CARD_LOOKBACK = 4
+#: 名片只可能在页尾：marker 距文件末尾超过这个行数就不当名片（防正文里偶然的同名行）
+_RECRUITER_TAIL_WINDOW = 30
 #: SEO 面包屑（「首页深圳招聘·Java招聘深圳Java招聘一能充电Java招聘」整行连写）
 _SEO_LINE_RE = re.compile(r"^首页[\u4e00-\u9fa5]{1,10}招聘")
 
@@ -169,6 +208,8 @@ _BLOCK_INDUSTRY_TOKENS = frozenset({
     "制造业", "物流", "房地产", "文化传媒", "广告营销", "消费生活", "能源", "生物医药",
     "半导体", "通信", "汽车", "招聘", "人力资源", "生活服务", "信息安全", "电子",
 })
+#: BOSS 行业分类里的「其他 X」桶（「其他新能源」「其他制造业」）：整行是行业值，不是公司名
+_OTHER_INDUSTRY_RE = re.compile(r"^其他[\u4e00-\u9fa5]{1,8}$")
 #: 法律主体后缀：判定公司块里的「公司名位」（锚状态仍由 resolve_company_anchor 定）
 _LEGAL_SUFFIX_RE = re.compile(
     r"(?:有限公司|有限责任公司|股份有限公司|集团|事务所|研究院|工作室|中心|大学|厂)$"
@@ -206,7 +247,51 @@ def _is_footer_start(line: str) -> bool:
         return True
     if any(marker in compact for marker in _FOOTER_SUBSTR):
         return True
+    if any(marker in compact for marker in _FOOTER_WEAK_SUBSTR) \
+            and _FOOTER_SHAPE_RE.search(compact):
+        return True
     return bool(_SEO_LINE_RE.match(compact))
+
+
+def _is_recruiter_marker(line: str) -> bool:
+    """招聘者卡里的活跃状态行 / 头衔行：名片起点只从这两种行往回找。"""
+    compact = re.sub(r"\s+", "", line or "")
+    return bool(_RECRUITER_STATUS_RE.match(compact)) or compact in _RECRUITER_ROLES
+
+
+def _is_recruiter_card_part(line: str) -> bool:
+    """名片内的组成行（人物名 / 公司 / 头衔 / 「·」）。
+
+    回溯时允许跨过它们，遇到正文句子（句末标点）、编号条目、冒号标签行或页面 UI 行即停。
+    停的条件是「这条不是名片的一部分」，所以名片首行（人物名）能被原地留下、整卡一起切掉。
+    """
+    compact = re.sub(r"\s+", "", line or "")
+    if not compact:
+        return False
+    # 「·」本身也在 `_CHROME_LINES` 里（片尾分享栏），但它是名片内的分隔行，
+    # 必须先于去铬判断放行，否则「谷女士 / 科锐国际 / · / 猎头顾问」回溯在第一行就断
+    if compact in {"·", "・", "•", "|", "｜"}:
+        return True
+    if _is_chrome_line(line):
+        return False
+    if _is_recruiter_marker(line):
+        return True
+    if len(compact) > 20:
+        return False
+    if compact.endswith(("。", "；", ";", "，", ",")):
+        return False
+    if re.match(r"^\d+\s*[.、)）]", compact):
+        return False
+    return not any(sep in compact for sep in ("：", ":", "|", "｜"))
+
+
+def _recruiter_card_start(lines: list[str], idx: int) -> int:
+    """从活跃/头衔标记行回溯到名片首行（人物名）。"""
+    start = idx
+    while start > 0 and idx - start < _RECRUITER_CARD_LOOKBACK \
+            and _is_recruiter_card_part(lines[start - 1]):
+        start -= 1
+    return start
 
 
 def _clean_lines(text: str) -> list[str]:
@@ -217,6 +302,8 @@ def _clean_lines(text: str) -> list[str]:
 
     尾部同理按锚点截断：「竞争力分析」之后是排名卡、安全提示、公司介绍、工商信息、
     工作地址、推荐位与法务/SEO 页脚——整段都不是职位描述（review M2'）。
+    页脚之上还挂着招聘者卡（人物名 / 刚刚活跃 / 公司 / 头衔）：那张卡同样不是正文，
+    单独回溯到人物名一起切掉（review 3.1 round3 M2）。
     """
     lines = _lines(text)
     # 只在页首导航区找状态条（实测 BOSS 整页复制时它在第 23–24 行）；正文深处的同名行不算
@@ -228,6 +315,16 @@ def _clean_lines(text: str) -> list[str]:
     for idx, line in enumerate(lines):
         if _is_footer_start(line):
             lines = lines[:idx]
+            break
+    # 招聘者卡在页脚锚点之前（页尾倒数几行）：只有回溯到了名片首行（人物名）才切，
+    # 正文里偶然出现的单行「招聘者」不会命中（start == idx → 不截断）
+    tail_floor = max(0, len(lines) - _RECRUITER_TAIL_WINDOW)
+    for idx, line in enumerate(lines):
+        if idx < tail_floor or not _is_recruiter_marker(line):
+            continue
+        start = _recruiter_card_start(lines, idx)
+        if start < idx:
+            lines = lines[:start]
             break
     return [ln for ln in lines if not _is_chrome_line(ln)]
 
@@ -334,10 +431,16 @@ def _is_bare_district(token: str) -> bool:
 
 
 def _is_bare_city(token: str) -> bool:
-    """没有「·」也没有「市」后缀的纯中文短词（「深圳」）：只在紧邻区名时用来补城市。"""
+    """没有「·」也没有「市」后缀的纯中文短词（「深圳」）：只在紧邻区名时用来补城市。
+
+    也是地点兜底的**唯一通道**：纯中文短词不等于城市，融资阶段行（「不需要融资」「天使轮」）
+    与行业词不得冒充地点（review 3.1 round3 S1）。
+    """
     if not re.fullmatch(r"[\u4e00-\u9fa5]{2,4}", token or ""):
         return False
     if token in _SECTION_HEADINGS or token in _BLOCK_INDUSTRY_TOKENS:
+        return False
+    if _STAGE_LINE_RE.match(token):
         return False
     return not (_is_tag_line(token) or _is_salary_line(token)
                 or _is_company_meta_line(token) or _is_location_line(token))
@@ -382,11 +485,9 @@ def _pick_location(meta: list[str], lines: list[str], start: int,
             return f"{meta[idx - 1]}·{tok}"
         return tok
     end = window_end if window_end >= start else len(lines)
-    cands = [tok for tok in _segments(lines[start:end])
-             if re.fullmatch(r"[\u4e00-\u9fa5]{2,10}", tok)
-             and tok not in _SECTION_HEADINGS
-             and not _is_skill_tag_line(tok)
-             and not _is_tag_line(tok) and not _is_salary_line(tok)]
+    # 兜底只认「裸城市」谓词：纯中文 2–10 字的旧筛法会让「不需要融资」「天使轮」这类
+    # 融资阶段行、行业词冒充地点（review 3.1 round3 S1）
+    cands = [tok for tok in _segments(lines[start:end]) if _is_bare_city(tok)]
     return cands[0] if cands else None
 
 
@@ -400,11 +501,40 @@ def _is_company_meta_line(line: str) -> bool:
     return ("·" in compact or "・" in compact) and bool(_COMPANY_META_RE.search(compact))
 
 
-def _is_candidate_company_line(line: str) -> bool:
+def _is_industry_token(line: str) -> bool:
+    """整行是行业分类值（「互联网」「其他新能源」）时不是公司名。
+
+    `_COMPANY_HINTS` 是裸子串匹配（「互联」在「互联网」里、「能源」在「其他新能源」里），
+    不排行业值就会把行业行拔成公司、真公司被跳过（review 3.1 round3 S2）。
+    只认「整行落在已知行业值集」与 BOSS 的「其他 X」桶，不对全表做后缀匹配——
+    那会把「新东方教育」「和睦家医疗」这类真公司名一起误杀。
+    """
+    compact = re.sub(r"\s+", "", line or "")
+    return compact in _BLOCK_INDUSTRY_TOKENS or bool(_OTHER_INDUSTRY_RE.match(compact))
+
+
+def _is_company_slot_ascii_brand(line: str, following: str | None) -> bool:
+    """版式公司位的纯 ASCII 品牌（IBM / SAP / Oracle）：是真公司名，不是技能标签。
+
+    `_is_skill_tag_line` 把所有纯 ASCII token 当技能标签——对正文里的 Java/MySQL 是对的，
+    但 BOSS 上纯英文品牌是真实公司页。区分信号是**位置**：紧邻正文小节标题
+    （「IBM」下一行就是「职位描述」）即公司名位；正文里的 Java/MySQL 上一行是小节标题、
+    下一行是别的技能词，不会命中（review 3.1 round3 S3）。
+    """
+    if not _ASCII_TOKEN_RE.match((line or "").strip()):
+        return False
+    if following is None:
+        return False
+    return following.rstrip("：:").strip() in _BODY_HEADINGS
+
+
+def _is_candidate_company_line(line: str, following: str | None = None) -> bool:
     """公司名位的**结构守卫**（不含位置信号）：冒号/竖线、句末标点、编号条目、版式行都不算。"""
     if not line or len(line) > 30 or _is_chrome_line(line):
         return False
-    if _is_skill_tag_line(line):
+    if _is_skill_tag_line(line) and not _is_company_slot_ascii_brand(line, following):
+        return False
+    if _is_industry_token(line):
         return False
     if any(sep in line for sep in ("：", ":", "|", "｜")):
         return False
@@ -419,7 +549,7 @@ def _is_candidate_company_line(line: str) -> bool:
 def _looks_like_company(line: str, following: str | None,
                         *, allow_heading_below: bool = True) -> bool:
     """公司名行：结构守卫 + 位置信号（公司提示词 / 紧跟公司信息行 / 紧邻小节标题）。"""
-    if not _is_candidate_company_line(line):
+    if not _is_candidate_company_line(line, following):
         return False
     if any(h in line for h in _COMPANY_HINTS):
         return True
@@ -493,10 +623,9 @@ def _has_scale_line_within(lines: list[str], idx: int, span: int = 3) -> bool:
 
 
 def _first_body_heading(lines: list[str], stop: int) -> int | None:
-    """正文第一处小节标题（公司块标题不算）：正文从这里开始，品牌名/元信息不进描述。"""
+    """正文第一处小节标题（公司块标题与「工作地址/工商信息」页面段不算）：正文从这里开始。"""
     for idx in range(1, stop):
-        head = lines[idx].rstrip("：:")
-        if head in _SECTION_HEADINGS and head not in _COMPANY_BLOCK_HEADINGS:
+        if lines[idx].rstrip("：:") in _BODY_HEADINGS:
             return idx
     return None
 
@@ -504,10 +633,22 @@ def _first_body_heading(lines: list[str], stop: int) -> int | None:
 def _first_body_heading_after(lines: list[str], block: int) -> int | None:
     """公司块下方的第一处正文小节标题（块在正文上方的真实版式）。"""
     for idx in range(block + 1, len(lines)):
-        head = lines[idx].rstrip("：:")
-        if head in _SECTION_HEADINGS and head not in _COMPANY_BLOCK_HEADINGS:
+        if lines[idx].rstrip("：:") in _BODY_HEADINGS:
             return idx
     return None
+
+
+def _cut_page_tail(rows: list[str]) -> list[str]:
+    """正文切片遇到页面段标题（工作地址 / 工商信息 / 公司块）即在它之前截断。
+
+    这些段在真实页里排在 JD 之后，属于雇主/站点信息区块，不是职位描述：
+    「工作地址」段会把办公地址写成正文（review 3.1 round3 S4）。
+    """
+    for idx, line in enumerate(rows):
+        head = (line or "").rstrip("：:").strip()
+        if head in _CUT_PAGE_HEADINGS:
+            return rows[:idx]
+    return rows
 
 
 def _pick_block_company(lines: list[str], block: int) -> tuple[str | None, int | None]:
@@ -560,7 +701,7 @@ def _layout_end(lines: list[str], start: int) -> int:
     """
     for idx in range(max(start, 1), len(lines)):
         head = lines[idx].rstrip("：:")
-        if head not in _SECTION_HEADINGS or head in _COMPANY_BLOCK_HEADINGS:
+        if head not in _BODY_HEADINGS:
             continue
         following = lines[idx + 1] if idx + 1 < len(lines) else None
         if following is not None and _looks_like_company(
@@ -724,13 +865,22 @@ def extract_manual_paste(text: str, *, source: str = "boss",
             desc_start += 1
         # 块没给出公司名时它不是雇主块：正文还有后续小节（「任职要求」）就继续，
         # 否则块是正文末尾的行业/融资/规模表，切掉（review M2-F）
-        if (block is not None and block_used is None and block > desc_start
-                and _first_body_heading_after(lines, block) is None):
-            desc_end = block
+        if block is not None and block_used is None and block > desc_start:
+            head_after = _first_body_heading_after(lines, block)
+            if head_after is None:
+                desc_end = block
+            elif _first_body_heading(lines, block) is None:
+                # 块排在正文标题**之上**（页头公司信息块，块下才是「职位描述」）：
+                # 块自身（行业/融资/规模）不是正文，正文从块后的第一个正文标题起
+                # （review 3.1 round3 S4-B：旧实现把它整块写进 description）
+                desc_start = head_after
+                desc_end = len(lines)
+            else:
+                desc_end = len(lines)
         else:
             desc_end = len(lines)
         desc_lines = _drop_layout_rows(lines[desc_start:desc_end], 0)
-    description = "\n".join(desc_lines).strip() or None
+    description = "\n".join(_cut_page_tail(desc_lines)).strip() or None
 
     raw_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
     job = {
