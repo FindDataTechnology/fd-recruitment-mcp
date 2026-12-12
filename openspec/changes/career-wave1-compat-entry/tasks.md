@@ -73,3 +73,5 @@
   `compat_entry.extract_manual_paste` 是新增兼容入口函数，接到 MCP 工具面需改 server.py（本簇白名单外，未改）。
 
 - [ ] 5.1 审核打回四条重做（M1 站点头/标题错位、M2 公司块假名、M3 薪资空白切碎、M4 地点扫全文丢城市） — **verify**: 每条由 review-2026-12-12.md 的复现输入转成测试用例并绿；pytest 全绿；打回轮 review 重审 pass
+
+- [ ] 6.1 3.1 re-review 打回四条重做（M1' JD-only 假岗位（_COMPANY_HINTS 子串/地点兜底/技能词标题+missing 计数绕过）、M2' description 混法务页脚、四约束先合后审（流程）、should-fix 深圳城市丢失+两份证据无用例） — **verify**: 12 份真页证据每条有用例；review 重审 pass
