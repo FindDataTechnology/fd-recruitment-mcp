@@ -1,0 +1,20 @@
+# us-h-seeker-choose-path 的场景证据声明（openspec: story-evidence-binding）。
+#
+# 判据物：fd_recruitment_mcp/paths.py::suggest_path —— docstring 明写「判据来源=
+# career.yaml::us-h-seeker-choose-path」；tests/test_career_compat_entry.py:429-462
+# 五条用例覆盖 acc-h-path-1 的三态与升级告知、acc-h-path-2 的双路差异、以及
+# 边界（双无→闭集内+理由）与非 bool 防御。断言逐条对应场景 when/then。
+#
+# 诚实留缺：us-a-seeker-search 的 acc-a-search-1/2 不在此声明——「带筛选参数的
+# 搜索命令 + 七键 JSON 信封」不在本 change 交付范围（compat_entry 是粘贴抽取器，
+# 搜索在 boss-agent-cli 面），没有可指向的真实判据物就不立声明。
+# us-a-fetch-truth 的 acc-a-fetch-1（stoken 不复制）同理留缺。
+scenarios:
+  - story: us-h-seeker-choose-path
+    scenario: acc-h-path-1
+    kind: command-succeeds
+    target: /opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q -k "path_compat_when_account_only or path_none_still_returns_closed_value"
+  - story: us-h-seeker-choose-path
+    scenario: acc-h-path-2
+    kind: command-succeeds
+    target: /opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q -k "path_both_when_both"
