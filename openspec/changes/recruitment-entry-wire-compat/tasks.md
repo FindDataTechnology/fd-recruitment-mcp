@@ -6,3 +6,6 @@
   - **新旧行为差异（notes）**：① description 起点：旧 `lines[1:]`（「公司：/城市：/薪资：」元信息行进正文）→ 新从正文标题「职位描述」起；② 广告文本：旧恒产裸 dict → 新 `{status:"rejected",code:"not_a_job_posting",hint,…}`；③ 面议：旧 `salary_text="薪资面议"` → 新 `None`（未知不伪装）；④ 真页页尾招聘者卡（刚刚活跃/猎头顾问）旧留正文、新切掉；⑤ 旧标签式短粘贴（仓内 `boss_paste.txt`）保留可解析：先归一到详情页版式再走同一抽取器，`raw_hash`/`job_id` 仍取用户原文哈希（比对：`tests/test_career_compat_entry.py::test_labeled_paste_entry_diffs_from_deprecated_extractor`）。
   - **波及核查**：`S.extract_boss_paste` 生产调用点已清零（preview/probe 均切）；`sources.py:134` 仅剩 `tests/test_sources.py` 直调（旧版式行为契约）；标死/删除需改 `sources.py`，不在本卡白名单 → 报回调度岗另开卡。
   - **旁证缺陷（已在本卡白名单内修掉）**：`test_career_compat_entry.py` 的 EVIDENCE glob 精确匹配 `career-wave1-compat-entry`，归档改名 `2026-12-12-…` 后 39 条真页用例全部静默 skip；改 `*career-wave1-compat-entry*` 后 39 条真跑全绿。
+
+- [ ] 2.1 审核岗：入口接线审查（信封对齐完整性、旧调用点清场、判据经 server 入口） — **verify**: pytest 双文件绿 + 审核结论落台账
+- [ ] 3.1 验证岗：真跑 preview_job_posting 端到端 + b7 四判据复核 — **verify**: /tmp/entry-wire-accept.py rc=0
