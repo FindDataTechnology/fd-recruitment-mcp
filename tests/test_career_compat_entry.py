@@ -922,6 +922,316 @@ def test_real_boss_seo_footer_never_reaches_description(tag, shape):
         assert marker not in desc, f"页脚/推荐位 {marker!r} 混进了 description"
 
 
+# ── 3.1 round3 打回（M1 / M2 / S1–S4）的判据物 · 2026-12-12 · card 7.1 ────────────
+# 判据来源：notes/review-3.1-round3.md 第三节 Must fix 与第四节 Should fix。
+# 每条复现输入原样搬进来；M2 的判据落在 notes/evidence-20261212/ 的真实页上。
+
+#: M1 复现 A：内容安全运营岗，JD 首条就写「违法和不良信息举报」——真实岗位类文本
+M1_CONTENT_MODERATION_JD = """内容安全运营
+15-25K
+北京·朝阳区
+3-5年
+本科
+星盾科技
+职位描述
+1. 负责违法和不良信息举报的受理与研判；
+2. 负责审核策略的制定与迭代。
+"""
+
+#: M1 复现 B：版权法务岗，JD 含「Copyright 合规」——真实岗位类文本
+M1_COPYRIGHT_JD = """版权法务专员
+12-20K
+上海·浦东新区
+1-3年
+本科
+明理律师事务所
+职位描述
+1. 负责 Copyright 合规审查与授权谈判；
+2. 负责版权纠纷的处理。
+"""
+
+
+@pytest.mark.parametrize("label,text,kept", [
+    ("content_moderation_jd", M1_CONTENT_MODERATION_JD, "违法和不良信息举报的受理与研判"),
+    ("copyright_jd", M1_COPYRIGHT_JD, "Copyright 合规审查与授权谈判"),
+])
+def test_jd_mentioning_footer_words_keeps_body(label, text, kept):
+    """M1（review 3.1 round3）：JD 提到「违法和不良信息举报」/「Copyright」时不得截掉正文。
+
+    修前两条真实岗位类输入都得到 `description='职位描述'`：`_FOOTER_SUBSTR` 是裸子串，
+    一枚 JD 首条 bullet 就把整段正文判成页脚。数据丢失但不影响五字段 gate（description
+    仍非空），所以只有这类内容断言能红。修法：弱标记（举报/邮箱）只在页脚「形状」
+    （邮箱 / 网址 / 备案号）同现时才算页脚；`Copyright` 收窄到 `Copyright ©`。
+    """
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert kept in desc, f"[{label}] 正文被页脚误截：{desc!r}"
+
+
+@pytest.mark.parametrize("label,report_line,contact", [
+    # BOSS 真页脚原样（notes/evidence-20261212/job1_full.txt:231）
+    ("boss_real", "违法和不良信息举报邮箱/未成年人举报渠道 jubao@kanzhun.com",
+     "jubao@kanzhun.com"),
+    # 弱标记 + 任意邮箱：这一参数钉的是「弱标记 + 页脚形状」规则本身——真页脚那行还能被
+    # `jubao@kanzhun.com` 强标记兜住，删掉弱规则也不会红，换成任意域名才会红
+    ("any_contact", "违法和不良信息举报邮箱：report@example.org", "report@example.org"),
+])
+def test_real_page_footer_shapes_still_truncated(label, report_line, contact):
+    """M1 反向保护：收窄不能变成「页脚再也不截」——真页脚仍必须整段剔除。
+
+    `违法和不良信息举报邮箱…` 与 `Copyright © … 京ICP备…` 是真页脚，进 description 会让
+    下游把 BOSS 运营方当雇主。
+    """
+    text = f"""后端工程师
+15-18K
+深圳
+3-5年
+本科
+星火数据
+职位描述
+1. 负责服务端研发。
+{report_line}
+Copyright © 2026 BOSS直聘京ICP备14013441号-5
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "负责服务端研发" in desc, "真正文必须保留"
+    assert contact not in desc, f"[{label}] 页脚联系方式混进了正文：{desc!r}"
+    for marker in ("未成年", "Copyright", "京ICP", "举报邮箱"):
+        assert marker not in desc, f"[{label}] 页脚 {marker!r} 混进了 description"
+
+
+def test_weak_footer_word_without_footer_shape_keeps_body():
+    """M1 反向保护：只出现弱标记（无邮箱/网址/备案号）时不得当页脚截断。"""
+    text = """内容安全运营
+15-25K
+北京·朝阳区
+3-5年
+本科
+星盾科技
+职位描述
+1. 负责举报邮箱的运营；
+2. 负责审核策略的制定。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "负责举报邮箱的运营" in desc
+    assert "负责审核策略的制定" in desc
+
+
+#: 招聘者卡特征词：出现在 description 就说明页尾 HR 名片没被切掉
+RECRUITER_CARD_WORDS = ("招聘者", "猎头顾问", "刚刚活跃", "今日活跃")
+#: 各真页最后一条 JD 内容（用来证明切名片没有把正文一起吃掉）
+REAL_PAGE_LAST_JD = {
+    "job1": "能独立负责项目",
+    "job2": "大部分一线和新一线城市都在招",
+    "job3": "具有较强的学习能力",
+    "job4": "参与代码审查",
+}
+
+
+@pytest.mark.parametrize("tag", sorted(REAL_PAGES))
+@pytest.mark.parametrize("shape", ["full", "main"])
+def test_real_boss_description_never_carries_recruiter_card(tag, shape):
+    """M2（review 3.1 round3）：真实页 description 不得带页尾招聘者卡。
+
+    修前 13 份证据里 11 份被污染——job1 尾部 `彭巍巍 / 刚刚活跃 / 一能充电 / 产品研发经理`、
+    job2 `谷女士 / 科锐国际 / 猎头顾问`、job4 `张涉 / 今日活跃 / 深圳泓森绿色科技 / 招聘者`。
+    下游会把招聘者头衔读成岗位、把 HR 所在公司当成雇主（与 M2' 同类）。
+    名片起点由「活跃状态行 / 头衔行」回溯到人物名，回溯遇正文句子即停，正文必须完整保留。
+    """
+    path = EVIDENCE / f"{tag}_{shape}.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    res = C.extract_manual_paste(path.read_text(encoding="utf-8"))
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert desc, "真正文不得被截空"
+    for word in RECRUITER_CARD_WORDS:
+        assert word not in desc, f"招聘者卡 {word!r} 混进了 description：{desc[-80:]!r}"
+    assert REAL_PAGE_LAST_JD[tag] in desc, f"切名片把正文一起吃掉了：{desc[-80:]!r}"
+
+
+@pytest.mark.parametrize("tag,shape,card_name", [
+    ("job1", "main", "彭巍巍"),
+    ("job2", "main", "谷女士"),
+])
+def test_recruiter_card_person_name_never_reaches_description(tag, shape, card_name):
+    """M2 解除条件 2：job1 / job2 各一条真页断言，招聘者姓名本身不得进正文。"""
+    path = EVIDENCE / f"{tag}_{shape}.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    res = C.extract_manual_paste(path.read_text(encoding="utf-8"))
+    assert res["status"] == "ok", res
+    assert card_name not in res["job"]["description"], "招聘者姓名混进了 description"
+
+
+@pytest.mark.parametrize("stage", ["不需要融资", "天使轮"])
+def test_location_fallback_never_picks_financing_stage(stage):
+    """S1（review 3.1 round3）：地点兜底不得把融资阶段行当城市。
+
+    修前 `location='不需要融资'` / `'天使轮'`：兜底只筛「纯中文 2–10 字」，
+    融资阶段行整行落在筛里。兜底改走 `_is_bare_city`（并补 `_STAGE_LINE_RE` 排除）。
+    """
+    text = f"""高级后端工程师
+20-40K
+3-5年
+本科
+{stage}
+星火数据
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] is None, f"融资阶段 {stage!r} 冒充了地点"
+    assert res["job"]["company_display_name"] == "星火数据", "真公司名不得被跳过"
+
+
+@pytest.mark.parametrize("industry", ["互联网", "其他新能源"])
+def test_industry_row_never_becomes_company(industry):
+    """S2（review 3.1 round3）：行业行不得冒充公司名。
+
+    修前 `company_display_name='互联网'` / `'其他新能源'`：`_COMPANY_HINTS` 是裸子串
+    （「互联」「能源」），行业词命中后真公司 `星火数据` 被静默跳过。
+    """
+    text = f"""高级后端工程师
+20-40K
+3-5年
+本科
+{industry}
+星火数据
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["company_display_name"] == "星火数据", (
+        f"行业词 {industry!r} 冒充了公司名")
+
+
+def test_company_name_ending_with_industry_word_survives_guard():
+    """S2 反向保护：真公司名以行业词结尾（「新东方教育」）不得被行业守卫误杀。
+
+    排除行业行不能改成「全表后缀匹配」——那会把 xx教育 / xx医疗 / xx物流 一起误杀。
+    """
+    text = """高级后端工程师
+20-40K
+北京·海淀区
+3-5年
+本科
+新东方教育
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["company_display_name"] == "新东方教育"
+
+
+def test_ascii_brand_in_company_slot_kept_out_of_description():
+    """S3（review 3.1 round3）：纯 ASCII 品牌在版式公司位时是真公司名。
+
+    修前 `company_display_name=None` 且 `description='IBM\\n职位描述\\n…'`：
+    `_is_skill_tag_line` 把所有纯 ASCII token 当技能标签，IBM/SAP/Oracle 这类
+    真实纯英文品牌公司页因此丢公司，品牌名漏进正文。
+    """
+    text = """高级后端工程师
+20-40K
+北京·朝阳区
+3-5年
+本科
+IBM
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] == "IBM", "公司位的 ASCII 品牌不是技能标签"
+    assert job["company_anchor"] == "unresolved", "只拿到品牌名，不得推定法律主体"
+    assert job["description"].startswith("职位描述"), "品牌名不得漏进正文"
+    assert "IBM" not in job["description"]
+
+
+def test_work_address_section_cut_from_description():
+    """S4-A（review 3.1 round3）：正文切片的「工作地址」段不得写进 description。"""
+    text = """资深后端工程师
+20-35K
+北京
+1-3年
+本科
+星火数据
+职位描述
+1. 负责服务端研发。
+工作地址
+北京 朝阳区 望京SOHO
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "负责服务端研发" in desc
+    assert "工作地址" not in desc, f"工作地址段混进了正文：{desc!r}"
+    assert "望京SOHO" not in desc, f"办公地址混进了正文：{desc!r}"
+
+
+def test_header_company_block_without_company_name_not_in_description():
+    """S4-B（review 3.1 round3）：块在正文上方且块里没有公司名时，整块不得进正文。
+
+    修前 `description='公司信息\\n互联网\\n不需要融资\\n100-499人\\n职位描述\\n…'`：
+    行业/融资/规模表被当成正文开头。正文应从块后的第一个正文标题起。
+    """
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+公司信息
+互联网
+不需要融资
+100-499人
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert desc.startswith("职位描述"), f"正文未从正文标题起：{desc!r}"
+    for meta_word in ("公司信息", "不需要融资", "100-499人"):
+        assert meta_word not in desc, f"公司块元信息 {meta_word!r} 混进了正文"
+
+
+# ── 验证记录（career-wave1-compat-entry 7.1 重做 · 2026-12-12 · 纯注释）──────────
+# card: bl-career-wave1-compat-entry--7.1  kind=implement  gate=round3-findings-closed
+# 基线: 3a18ac7d8218d2647fbf6af7ead7a669ddb74b77  branch=integrate/recruitment-boss
+# 复跑（gate 原样命令）: /opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q
+#   → 111 passed in 0.19s（88 条旧用例 + 23 条本轮新增）；harness python3 同命令亦 111 passed。
+# 修前红（同一用例文件叠 git show HEAD:fd_recruitment_mcp/compat_entry.py 的副本）：
+#   → 19 failed / 92 passed。红的正是 M1/M2/S1–S4 的 19 条新断言；另 4 条是新增的
+#   反向保护（真页脚仍截 / 弱词无形状不截 / 任意邮箱页脚仍截 / xx教育不被误杀），
+#   在修前实现上本来就绿——它们的红证靠「过度收紧」注入（矩阵 R8/R9/R10）。
+# 逐守卫红绿矩阵（/tmp 副本逐处回退；每次跑前清 __pycache__ 且 PYTHONDONTWRITEBYTECODE=1，
+#   防 mtime 同秒导致的 .pyc 陈旧；主线文件未动，每轮回退后副本恢复 111 passed）：
+#   R1 _FOOTER_SUBSTR 回退裸子串        → 2 failed（M1 内容安全 JD / 版权法务 JD）
+#   R2 不切招聘者卡                     → 10 failed（真页 job1–job4 ×{full,main} + 姓名 2 条）
+#   R3 地点兜底回退纯中文 2–10 字       → 2 failed（不需要融资 / 天使轮）
+#   R4 不排行业词                       → 2 failed（互联网 / 其他新能源）
+#   R5 不认公司位 ASCII 品牌            → 1 failed（IBM）
+#   R6 正文不裁页面段                   → 1 failed（工作地址段）
+#   R7 块上方不从正文标题起             → 1 failed（页头公司信息块）
+#   R8 弱标记（举报邮箱）并入强表        → 1 failed（弱词无页脚形状不得截）
+#   R9 行业守卫改全表后缀匹配            → 1 failed（新东方教育被误杀）
+#   R10 去掉弱标记 + 页脚形状规则        → 1 failed（任意邮箱页脚不再截）
+# 13 份真页证据逐条复核：修前 11 份 description 尾部带招聘者卡（job1「彭巍巍/刚刚活跃/
+#   一能充电/产品研发经理」、job2「谷女士/科锐国际/猎头顾问」、job4「张涉/今日活跃/…/招聘者」），
+#   修后 0 份；8 个真页五字段/城市/页脚断言与 2 份同 sha 别名前提全绿（证据目录未改）。
+# 未收口（白名单外/流程）：①「先合后审」是流程违反，代码层无从修，报回调度岗/主理人；
+#   ②本卡不 commit（tide 收口后统一提交），故 CI 未跑到，判事环记 unknown。
+# 本条只记证据，不参与任何用例；删除它不影响红绿。
+
 # ── 验证记录（career-wave1-compat-entry 6.1 重做 · 2026-12-12 · 纯注释）──────────
 # card: bl-career-wave1-compat-entry--6.1  kind=implement  gate=review-findings-closed
 # 基线: 97498bdfdf72e5f0e31b7908ad8c179da1e77c95  branch=integrate/recruitment-boss
