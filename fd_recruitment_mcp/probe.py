@@ -29,7 +29,9 @@ def run(db: str | None = None) -> tuple[list[dict], int]:
 
     def boss_manual():
         text = (FIXTURES / "boss_paste.txt").read_text(encoding="utf-8")
-        post = S.extract_boss_paste(text)
+        # 生产入口同一条抽取器（server.manual_paste_job → compat_entry.extract_manual_paste）：
+        # 探针若直接调旧 extract_boss_paste，「入口已接线」就没有探针在读（closed-loop 缺一半）。
+        post = server.manual_paste_job(text, source="boss")
         ok = post["company_anchor"] == "unresolved" and post["salary_min"] is None
         return ("boss manual_paste available", EXIT_OK if ok else EXIT_UNEXPECTED)
 

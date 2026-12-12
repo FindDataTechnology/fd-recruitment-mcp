@@ -17,3 +17,25 @@ tasks:
         kind: command-succeeds
         command: /opt/homebrew/bin/python3 -m pytest tests/test_3_4_events.py tests/test_career_compat_entry.py -q
     cls: codeable
+  - id: "2.1"
+    kind: review
+    role: tide-reviewer
+    change: recruitment-entry-wire-compat
+    needs: ["1.1"]
+    files: []
+    acceptance:
+      - id: review-entry-wire
+        kind: command-succeeds
+        command: /opt/homebrew/bin/python3 -m pytest tests/test_3_4_events.py tests/test_career_compat_entry.py -q
+    cls: codeable
+  - id: "3.1"
+    kind: verify
+    role: tide-verifier
+    change: recruitment-entry-wire-compat
+    needs: ["2.1"]
+    files: []
+    acceptance:
+      - id: verify-entry-wire
+        kind: command-succeeds
+        command: /opt/homebrew/bin/python3 -m pytest tests/test_3_4_events.py tests/test_career_compat_entry.py -q
+    cls: codeable
