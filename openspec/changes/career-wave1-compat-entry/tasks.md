@@ -73,3 +73,23 @@
   `compat_entry.extract_manual_paste` 是新增兼容入口函数，接到 MCP 工具面需改 server.py（本簇白名单外，未改）。
 
 - [ ] 5.1 审核打回四条重做（M1 站点头/标题错位、M2 公司块假名、M3 薪资空白切碎、M4 地点扫全文丢城市） — **verify**: 每条由 review-2026-12-12.md 的复现输入转成测试用例并绿；pytest 全绿；打回轮 review 重审 pass
+
+- [x] 6.1 3.1 re-review 打回四条重做（M1' JD-only 假岗位（_COMPANY_HINTS 子串/地点兜底/技能词标题+missing 计数绕过）、M2' description 混法务页脚、四约束先合后审（流程）、should-fix 深圳城市丢失+两份证据无用例） — **verify**: 12 份真页证据每条有用例；review 重审 pass
+  - 验证：`/opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q` → **88 passed in 0.17s**（rc=0）；
+    `tests/test_sources.py -q` → **26 passed**；`openspec validate career-wave1-compat-entry --strict` → valid（skip_specs INFO）。
+  - **S1 猎头帖城市丢失**：`_pick_location` 现先认 `_client_line_city`（`compat_entry.py:106 _CITY_NAMES`
+    已知地名后缀，表外留 null）。job2/job3 × {full,main} 的 `location` 由 `None` → `'深圳'`；
+    `REAL_PAGES` 的期望值同步改（旧用例把 `None` 写成期望值 = 判据自证清白）。反向保护
+    `::test_headhunter_client_line_without_city_stays_null`（两条：客户行尾无地名 → 仍 null）。
+  - **S2 两份证据无用例**：新增 `EVIDENCE_CONSUMED` / `EVIDENCE_ALIASES` + `::test_every_evidence_file_is_consumed_by_a_case`；
+    证据目录 **13 份 txt 全数登记**（11 份被用例直接消费，`boss_job_detail_{live,main}.txt` 以 sha256 证明与
+    job1_full/main 同内容作别名）：job1/job4 五字段、job2/job3 城市、4×{full,main} 页脚、`job1_header.txt`、
+    `job1_jd_only.txt`、`verify-20261212-080607-job1-live.txt`（新增 `::test_live_recapture_same_page_fields_stable`）。
+  - **M1' / M2'**：由 5.1 提交的守卫承载；本轮在 /tmp 副本按守卫逐个回退再证一次——
+    去技能词守卫 → 2 failed（skill-only + jd_only）；去页面尾部截断 → 6 failed（job1/job2/job3 × full/main 页脚）。
+    去客户行城市扫描 → 8 failed；证据目录多塞未消费 txt → 1 failed；别名换内容 → 1 failed。
+    每轮回退副本基线 88 passed，主线文件未动。
+  - 既有探针不回归：`probe_live_page.py` 8/8、`probe_career_wave1.py` 5/5、`career-compat-paste-fixes` 16/16。
+  - **未收口（不在实施岗可改范围，报回调度岗）**：①四约束「先合后审」是流程违反（PR #1 合并
+    早于审核卡创建），代码层无从修；②`description` 尾部仍带招聘者卡（「今日活跃 / 招聘者 / 猎头顾问」），
+    与 M2' 同类但不在本卡四条之内，建议另立 Finding。

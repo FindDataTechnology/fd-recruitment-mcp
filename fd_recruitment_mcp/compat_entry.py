@@ -14,6 +14,13 @@
 整页 innerText 先剔站点导航与页面 UI 行（状态条「招聘中」以上、按钮、分享栏、福利串），
 再按「标题之后、公司名/正文首节之前」的版式窗取字段；正文里的招聘者、工作地址、技能标签
 不进 title/company/location。判据物见 tests/test_career_compat_entry.py 的真实页用例。
+
+页面尾部（「竞争力分析」之后的排名卡 / 安全提示 / 公司介绍 / 工商信息 / 工作地址 / 推荐位 /
+SEO 与法务页脚）在 `_clean_lines` 就截断：那一整段是站点铬，不是职位描述，混进 description
+会把 BOSS 运营方（北京华品博睿）的法律全称写成雇主的公司名（review M2'）。
+只贴「职位描述」块的 JD-only 形态没有可核标题/薪资，宁缺不假 → 结构化拒绝，不硬凑假岗位；
+猎头帖「客户公司：某知名…深圳」是脱敏客户名，不推定法律主体（company 留 null），但其行尾
+粘着的招聘城市是页面明写的，按已知地名表取（表外留 null，见 `_CITY_NAMES`）。
 """
 from __future__ import annotations
 
@@ -44,7 +51,7 @@ _CHROME_LINES = frozenset({
     "感兴趣 立即沟通", "感兴趣", "立即沟通", "完善在线简历", "新增附件简历",
     "查看全部职位", "微信扫码分享 举报", "微信扫码分享", "举报",
     "竞争力分析", "查看完整个人竞争力", "认证资质", "人力资源服务许可证",
-    "劳务派遣经营许可证", "...", "…",
+    "劳务派遣经营许可证", "...", "…", "·",
 })
 
 #: 页面状态条：整页复制时它是「站点导航」与「职位名」之间的稳定分界
@@ -67,7 +74,47 @@ _COMPANY_BLOCK_HEADINGS = frozenset({
 _SECTION_HEADINGS = frozenset({
     "职位描述", "职位详情", "岗位职责", "工作内容", "任职要求", "职位要求", "岗位要求",
     "岗位亮点", "工作地址", "薪资范围", "福利待遇", "团队介绍",
+    # 真实 JD 里最常见的小节名（「岗位概述」曾冒充地点兜底候选，review M1'）
+    "岗位概述", "工作岗位要求", "工作职责",
 }) | _COMPANY_BLOCK_HEADINGS
+
+#: 页面尾部起点：从这里起到文件末都不是职位描述（review M2'）
+#: 整行相等才算的——这些是小节/卡片的独立标题行，正文出现同名句子时不会整行相等
+_FOOTER_EXACT = frozenset({
+    "竞争力分析", "BOSS 安全提示", "BOSS安全提示",
+    "更多职位", "看过该职位的人还看了", "精选职位", "城市招聘 热门职位 推荐公司 热门企业",
+})
+#: 子串命中即截断：法务/举报/备案/SEO 页脚（BOSS 运营方的法律全称与地址都在这一段）
+_FOOTER_SUBSTR = (
+    "BOSS直聘严禁用人单位", "违法和不良信息举报", "Copyright", "京ICP",
+    "页面更新时间", "北京华品博睿网络技术有限公司",
+)
+#: SEO 面包屑（「首页深圳招聘·Java招聘深圳Java招聘一能充电Java招聘」整行连写）
+_SEO_LINE_RE = re.compile(r"^首页[\u4e00-\u9fa5]{1,10}招聘")
+
+#: 技能/经验标签词尾：含这些尾的词是能力标签，不是公司名也不是城市（review M1'）
+_SKILL_SUFFIXES = (
+    "经验", "优先", "熟悉", "掌握", "负责", "能力", "精通", "了解", "实习经历",
+)
+#: 纯英文技术词（Java / SpringCloud / MySQL）：几乎不会是岗位标题或公司名
+_ASCII_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+#./]*$")
+#: 标签词里出现这些标点就是整句/列表项，不按技能词处理
+_SKILL_BLOCKING_PUNCT_RE = re.compile(r"[。；;，,：:、（）()]")
+#: 猎头帖的客户名行（「客户公司：某知名通信公司深圳 经验不限 本科」）：版式元信息，不是正文
+_CLIENT_COMPANY_RE = re.compile(r"^客户公司\s*[：:]")
+
+#: 猎头帖客户行尾可能粘着的城市（「客户公司：某知名通信公司深圳」）。
+#: **只认表内地名**：表外留 null，不按字面猜城市（宁缺不假）。覆盖常见招聘城市即可，
+#: 表越宽越容易把客户名尾巴误当地名，故不做全量行政区划。
+_CITY_NAMES = frozenset({
+    "北京", "上海", "广州", "深圳", "杭州", "成都", "武汉", "南京", "西安", "苏州",
+    "长沙", "郑州", "重庆", "天津", "厦门", "合肥", "青岛", "珠海", "东莞", "佛山",
+    "宁波", "无锡", "济南", "福州", "大连", "沈阳", "昆明", "南昌", "贵阳", "石家庄",
+    "太原", "哈尔滨", "长春", "南宁", "海口", "兰州", "乌鲁木齐", "呼和浩特", "银川",
+    "西宁", "拉萨", "香港", "澳门", "台北", "中山", "惠州", "江门", "汕头", "温州",
+    "嘉兴", "绍兴", "金华", "泉州", "烟台", "潍坊", "威海", "徐州", "常州", "南通",
+    "洛阳", "绵阳", "柳州", "桂林", "三亚", "保定", "唐山", "廊坊", "淄博", "芜湖",
+})
 
 #: 公司名常见词（只用来定位公司名所在行，不参与主体锚推定）
 _COMPANY_HINTS = (
@@ -150,18 +197,66 @@ def _is_chrome_line(line: str) -> bool:
     return compact in _CHROME_LINES or _is_benefit_blob(compact)
 
 
+def _is_footer_start(line: str) -> bool:
+    """页面尾部的起点行（竞争力卡 / 安全提示 / 推荐位 / 法务与 SEO 页脚）。"""
+    compact = re.sub(r"\s+", " ", (line or "").strip())
+    if not compact:
+        return False
+    if compact in _FOOTER_EXACT:
+        return True
+    if any(marker in compact for marker in _FOOTER_SUBSTR):
+        return True
+    return bool(_SEO_LINE_RE.match(compact))
+
+
 def _clean_lines(text: str) -> list[str]:
     """去页面 UI 行；真实整页复制时从状态条「招聘中」之后起算（前面是站点导航）。
 
     BOSS 岗位页整页 innerText 的顺序是：站点导航（首页/职位/公司/校园/…）→ 账号区 →
     「招聘中」→ 职位名。状态条是唯一稳定锚点，导航词集合会变版，故按锚点切而不是黑名单。
+
+    尾部同理按锚点截断：「竞争力分析」之后是排名卡、安全提示、公司介绍、工商信息、
+    工作地址、推荐位与法务/SEO 页脚——整段都不是职位描述（review M2'）。
     """
-    lines = [ln for ln in _lines(text) if not _is_chrome_line(ln)]
+    lines = _lines(text)
     # 只在页首导航区找状态条（实测 BOSS 整页复制时它在第 23–24 行）；正文深处的同名行不算
     for idx, line in enumerate(lines[:_STATUS_SCAN_LINES]):
         if line == _STATUS_LINE:
-            return lines[idx + 1:]
-    return lines
+            lines = lines[idx + 1:]
+            break
+    # 先在**未去铬**的行上找尾部锚点：`竞争力分析` 同时是 UI 行，去铬后再找就永远命中不了
+    for idx, line in enumerate(lines):
+        if _is_footer_start(line):
+            lines = lines[:idx]
+            break
+    return [ln for ln in lines if not _is_chrome_line(ln)]
+
+
+def _is_skill_tag_line(token: str) -> bool:
+    """技能/经验标签行（「微服务经验」「硬件协议对接经验者优先」「SpringCloud」）。
+
+    这些词以「服务 / 技术 / 数据」等公司提示词为子串（`"服务" in "微服务经验"`），
+    子串匹配会把它们拔成公司名候选，也会被地点兜底当成城市（review M1' / S3）。
+    带句读的整句、超长行不算标签词，仍交给原有守卫判。
+    """
+    raw = (token or "").strip()
+    compact = re.sub(r"\s+", "", raw)
+    if not compact or len(compact) > 20:
+        return False
+    if _SKILL_BLOCKING_PUNCT_RE.search(compact):
+        return False
+    if compact.endswith(_SKILL_SUFFIXES):
+        return True
+    return bool(_ASCII_TOKEN_RE.match(raw))
+
+
+def _has_layout_anchor(lines: list[str], idx: int, span: int = 4) -> bool:
+    """标题候选后面紧跟薪资/地点/经验学历/公司信息行 ⇒ 版式锚点在，候选确实在标题位。"""
+    for nxt in lines[idx + 1: idx + 1 + span]:
+        if (_is_salary_line(nxt) or _is_location_line(nxt) or _is_tag_line(nxt)
+                or _is_company_meta_line(nxt)):
+            return True
+    return False
 
 
 def _split_tokens(line: str) -> list[str]:
@@ -223,7 +318,7 @@ def _is_tag_line(token: str) -> bool:
 
 
 def _is_location_line(token: str) -> bool:
-    if _is_chrome_line(token):
+    if _is_chrome_line(token) or _is_skill_tag_line(token):
         return False
     if any(h in token for h in _COMPANY_HINTS):
         return False
@@ -248,6 +343,24 @@ def _is_bare_city(token: str) -> bool:
                 or _is_company_meta_line(token) or _is_location_line(token))
 
 
+def _client_line_city(token: str) -> str | None:
+    """猎头帖「客户公司：<脱敏客户名><城市>」行尾的城市；表外地名一律 null。
+
+    客户名是脱敏的（「某知名通信公司」），拿不到可核法律主体，**但城市是页面上明写的**
+    （review 3.1 round2 S1：job2/job3 的深圳因此被丢，五字段不齐）。这里只做「已知城市名
+    后缀」这一种切法：客户名尾巴不在地名表里就返回 None，绝不按字面长短猜。
+    """
+    compact = (token or "").strip()
+    m = _CLIENT_COMPANY_RE.match(compact)
+    if m is None:
+        return None
+    body = compact[m.end():].strip()
+    for city in sorted(_CITY_NAMES, key=len, reverse=True):
+        if body.endswith(city) or body.endswith(city + "市"):
+            return city
+    return None
+
+
 def _pick_location(meta: list[str], lines: list[str], start: int,
                    window_end: int) -> str | None:
     """Boss 有区时给「城市·区」；无区时只给城市（「北京」），此时版式里没有分隔符可依。
@@ -255,7 +368,13 @@ def _pick_location(meta: list[str], lines: list[str], start: int,
     扫描窗**只到公司名/公司块/正文首节为止**（`meta` 已按窗切好）：正文里的
     「负责 南山区 商户拓展」与「工作地址」段不得冒充地点。城市兜底也只在窗内取纯中文短词。
     「深圳 南山区」空格形态要把城市补回去——单存「南山区」跨城重名，无法反推城市。
+    猎头帖的城市只粘在「客户公司：…」行尾、版式里没有独立地点行：按 `_CITY_NAMES`
+    切出已知地名（S1），表外留 null。
     """
+    for tok in meta:
+        client_city = _client_line_city(tok)
+        if client_city is not None:
+            return client_city
     for idx, tok in enumerate(meta):
         if not _is_location_line(tok):
             continue
@@ -266,6 +385,7 @@ def _pick_location(meta: list[str], lines: list[str], start: int,
     cands = [tok for tok in _segments(lines[start:end])
              if re.fullmatch(r"[\u4e00-\u9fa5]{2,10}", tok)
              and tok not in _SECTION_HEADINGS
+             and not _is_skill_tag_line(tok)
              and not _is_tag_line(tok) and not _is_salary_line(tok)]
     return cands[0] if cands else None
 
@@ -283,6 +403,8 @@ def _is_company_meta_line(line: str) -> bool:
 def _is_candidate_company_line(line: str) -> bool:
     """公司名位的**结构守卫**（不含位置信号）：冒号/竖线、句末标点、编号条目、版式行都不算。"""
     if not line or len(line) > 30 or _is_chrome_line(line):
+        return False
+    if _is_skill_tag_line(line):
         return False
     if any(sep in line for sep in ("：", ":", "|", "｜")):
         return False
@@ -342,6 +464,12 @@ def _pick_title(lines: list[str]) -> tuple[str | None, int, str | None]:
         line = (raw or "").strip()
         if not line or line.lower() in _PAGE_HEADERS or line in _SECTION_HEADINGS:
             continue
+        if _is_skill_tag_line(line):
+            # JD-only 复制（「职位描述 / Java / 物联网经验 / …」）里没有标题位：
+            # 纯英文技术词只有紧跟版式锚点（薪资/地点/标签/公司信息）时才算标题，
+            # 否则宁缺不假，让缺失信号走结构化拒绝（review M1'）
+            if not (_ASCII_TOKEN_RE.match(line) and _has_layout_anchor(lines, idx)):
+                continue
         match = _SALARY_SUFFIX_RE.search(line)
         if match is not None and match.start() > 0:
             return line[:match.start()].strip(), idx, match.group(1).strip()
@@ -511,13 +639,34 @@ def reject_ad_text(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _is_meta_only_line(line: str) -> bool:
+    """整行都是版式元信息（「深圳 3-5年 本科」空格压行）：不是职位描述正文。
+
+    header-only 复制形态（只贴标题与元信息）里，description 曾等于这一行（review M2'/S2）。
+    带句读的整句、含非元信息 token 的行不算。
+    """
+    segs = _segments([line])
+    if not segs:
+        return True
+    if _CLIENT_COMPANY_RE.match((line or "").strip()):
+        return True
+    return all(
+        _is_salary_line(seg) or _is_location_line(seg) or _is_bare_city(seg)
+        or _is_tag_line(seg) or _is_company_meta_line(seg) or _is_chrome_line(seg)
+        or _SCALE_LINE_RE.match(seg.replace(" ", ""))
+        or _STAGE_LINE_RE.match(seg.replace(" ", ""))
+        or seg.replace(" ", "") in _BLOCK_INDUSTRY_TOKENS
+        for seg in segs
+    )
+
+
 def _drop_layout_rows(rows: list[str], start: int) -> list[str]:
     """跳过版式行（薪资 / 地点 / 经验 / 学历 / 公司块元信息）：正文从第一条真句子起。"""
     while start < len(rows):
         line = rows[start]
         compact = line.replace(" ", "")
         if (_is_salary_line(line) or _is_tag_line(line) or _is_location_line(line)
-                or _is_company_meta_line(line)
+                or _is_company_meta_line(line) or _is_meta_only_line(line)
                 or _SCALE_LINE_RE.match(compact) or _STAGE_LINE_RE.match(compact)
                 or compact in _BLOCK_INDUSTRY_TOKENS):
             start += 1
