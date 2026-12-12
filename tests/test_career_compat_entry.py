@@ -451,6 +451,280 @@ def test_path_rejects_non_bool():
         P.suggest_path(has_platform_account="false", has_demonstrable_skills=False)
 
 
+# ── 1.1 真实数据判据（review-2026-12-12 M1–M4 / S1 复现输入 + 实页抓取）────────
+# 判据来源：openspec/changes/career-wave1-compat-entry/notes/review-2026-12-12.md 第三节
+# 每条复现输入原样搬进来；实页样本来自 notes/evidence-20261212/（verifier 抓的真实
+# innerText，未手工整理）。判据必须在这两份真实数据上红过、修后才绿。
+
+_ROOT = Path(__file__).resolve().parents[1]
+#: 实页证据跟着 change 目录走：归档后 change 会移到 openspec/changes/archive/，按名字兜住
+_EVIDENCE_HITS = sorted((_ROOT / "openspec" / "changes").glob(
+    "**/career-wave1-compat-entry/notes/evidence-20261212"))
+EVIDENCE = _EVIDENCE_HITS[0] if _EVIDENCE_HITS else (
+    _ROOT / "openspec" / "changes" / "career-wave1-compat-entry"
+    / "notes" / "evidence-20261212")
+
+#: 实页期望值来自各页 <title>（「<岗位名>招聘」_<公司>招聘-BOSS直聘）与页面岗位名
+#: job2/job3 是猎头帖：「客户公司：某知名/大型…」是脱敏客户名，拿不到可核主体 → 宁缺不假
+REAL_PAGES = {
+    "job1": ("后端工程师（Java/区块链）", "一能充电", "深圳"),
+    "job2": ("高级后端工程师", None, None),
+    "job3": ("高级后端工程师", None, None),
+    "job4": ("高级Java后端工程师（商城交易）", "深圳泓森绿色科技", "深圳"),
+}
+UI_WORDS = ("首页", "职位", "公司", "校园", "海归", "海外", "无障碍专区", "搜索",
+            "招聘中", "完善在线简历", "立即沟通", "查看全部职位", "谷女士", "魏圣卜")
+
+
+def test_site_header_does_not_shove_title_into_company():
+    """M1（review A2）：站点头「BOSS直聘」在标题上方时，标题不得冒充公司名。"""
+    text = """BOSS直聘
+数据分析师
+15-25K
+深圳·南山区
+1-3年
+本科
+星火数据
+职位描述
+1. 负责业务数据分析。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["title"] == "数据分析师"
+    assert job["company_display_name"] == "星火数据", "标题不是公司名"
+    assert job["description"].startswith("职位描述"), "真公司名不得漏进正文"
+    assert "星火数据" not in job["description"]
+
+
+def test_site_header_with_city_only_location_not_dropped():
+    """M1（review A3）：站点头 + 地点只写城市时，标题不得占掉公司位、城市不得丢。"""
+    text = """职位详情
+技术总监
+40-60K
+北京
+5-10年
+本科
+云帆科技
+职位描述
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["title"] == "技术总监"
+    assert job["company_display_name"] == "云帆科技"
+    assert job["location"] == "北京"
+    assert job["description"].startswith("职位描述"), "城市行不得成为正文开头"
+
+
+@pytest.mark.parametrize("salary_line", ["20 - 35K", "20-35 万 / 年"])
+def test_spaced_salary_kept_verbatim(salary_line):
+    """M3（review B1/B2）：薪资区间内部有空格时，不得被切成下界/半截（原样保留）。"""
+    text = f"""资深后端工程师
+{salary_line} 深圳·南山区 3-5年 本科
+云帆科技
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["salary_text"] == salary_line, "薪资只留原文，不得截断"
+    assert job["location"] == "深圳·南山区"
+    assert job["salary_min"] is None and job["salary_max"] is None
+
+
+def test_space_separated_city_and_district_keeps_city():
+    """1.1 真实复制形态：城市与区用空格分隔（「深圳 南山区」）时不得只留「南山区」。
+
+    单存区名跨城重名（全国多个「南山区」），无法反推城市；旧探针 career-compat-paste-fixes
+    的 S3 用例就是这条。
+    """
+    text = """资深后端工程师
+20-35K
+深圳 南山区
+3-5年
+本科
+云帆科技
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] == "深圳·南山区"
+
+
+def test_work_address_block_does_not_steal_location():
+    """M4（review A2'）：正文末尾「工作地址」段里的区不得顶掉真实城市。"""
+    text = """资深后端工程师
+20-35K
+北京
+1-3年
+本科
+星火数据
+职位描述
+1. 负责服务端研发。
+工作地址
+北京 朝阳区 望京SOHO
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] == "北京", "跨城重名的区不能单独当地点"
+
+
+def test_body_token_does_not_become_location():
+    """M4（review C1）：正文（空格分词）里的地名 token 不得冒充地点。"""
+    text = """资深后端工程师
+20-35K
+北京
+1-3年
+本科
+星火数据
+职位描述
+1. 负责 南山区 商户拓展
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["location"] == "北京"
+
+
+def test_company_intro_sentence_never_becomes_company():
+    """M2（review F）：JD 里的公司介绍句不是法律主体，正文后续小节不得被截掉。"""
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+职位描述
+1. 负责服务端研发。
+公司介绍
+我们是一家专注于企业数据服务的科技有限公司
+任职要求
+1. 熟悉 Go 语言。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] is None, "介绍句不是公司名，宁缺不假"
+    assert job["company_anchor"] == "unresolved"
+    assert "任职要求" in job["description"], "公司介绍不是雇主块，正文必须继续"
+
+
+def test_company_address_row_never_becomes_company():
+    """M2（review G）：公司块首行是「公司地址：…」标签行时不得冒充公司名。"""
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+职位描述
+1. 负责服务端研发。
+公司信息
+公司地址：深圳市南山区科技园
+不需要融资
+100-499人
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    assert res["job"]["company_display_name"] is None, "地址标签行不是公司名"
+
+
+def test_company_block_above_description_keeps_body():
+    """S1（review D）：公司块排在正文上方时，description 不得为 None。"""
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+公司信息
+云帆科技有限公司
+互联网
+不需要融资
+100-499人
+职位描述
+1. 负责服务端研发。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] == "云帆科技有限公司"
+    assert job["company_anchor"] == "legal_name"
+    assert job["description"].startswith("职位描述"), "正文在块下方，不得丢"
+    assert "不需要融资" not in job["description"]
+    for field in CORE_FIELDS:
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+
+
+@pytest.mark.parametrize("tag", sorted(REAL_PAGES))
+@pytest.mark.parametrize("shape", ["full", "main"])
+def test_real_boss_capture_page_never_invents_fields(tag, shape):
+    """1.1 真实数据：实页 innerText（整页 / 正文区两种复制形态）解析结果可核。
+
+    这是 review 打回的核心：「真实 BOSS 岗位页文本 → 五字段」不能只在手工整理过的
+    fixture 上成立。整页复制带站点导航（首页/职位/公司/校园/无障碍专区），正文区复制带
+    「招聘中/感兴趣 立即沟通/完善在线简历」；UI 词不得冒充 title/company/location。
+    """
+    path = EVIDENCE / f"{tag}_{shape}.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    text = path.read_text(encoding="utf-8")
+    expect_title, expect_company, expect_city = REAL_PAGES[tag]
+
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+
+    assert job["title"] == expect_title, f"标题错位：{job['title']!r}"
+    assert job["company_display_name"] == expect_company, "公司名必须与页面一致（无则 null）"
+    assert job["location"] == expect_city, f"地点错位：{job['location']!r}"
+    for word in UI_WORDS:
+        assert job["location"] != word, f"UI 词 {word!r} 冒充地点"
+        assert job["company_display_name"] != word, f"UI 词 {word!r} 冒充公司名"
+    assert job["description"], "正文不得为空"
+    M.JobPosting(**job)
+
+
+@pytest.mark.parametrize("tag", ["job1", "job4"])
+@pytest.mark.parametrize("shape", ["full", "main"])
+def test_real_boss_capture_five_fields_non_empty(tag, shape):
+    """1.1 真实数据：有雇主名的实页必须五字段非空 + 品牌名锚 unresolved。"""
+    path = EVIDENCE / f"{tag}_{shape}.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    res = C.extract_manual_paste(path.read_text(encoding="utf-8"))
+    assert res["status"] == "ok", res
+    job = res["job"]
+    for field in CORE_FIELDS:
+        assert job.get(field), f"{field} 必须非空，实际 {job.get(field)!r}"
+    assert job["company_anchor"] == "unresolved", "只拿到品牌名，不得推定法律主体"
+    assert job["salary_min"] is None and job["salary_max"] is None
+    M.JobPosting(**job)
+
+
+# ── 验证记录（career-wave1-compat-entry 1.1 实施岗回合 · 2026-12-12 · 纯注释）────
+# card: bl-career-wave1-compat-entry--1.1  kind=implement  gate=compat-tests-green
+# 基线: 973d5e92240ff4f8396b10d1e50b60c43c5a29c8  branch=integrate/recruitment-boss
+# 复跑: python3 -m pytest tests/test_career_compat_entry.py -q  → 57 passed（harness python3 3.13）
+#       + tests/test_sources.py → 83 passed；/opt/homebrew/bin/python3 → 57 passed
+# 修前红（review-2026-12-12.md 第三节复现输入，逐条实测）：A2 标题冒充公司、A3 城市丢、
+#   B1「20 - 35K」→「35K」、B2「20-35 万 / 年」→「20-35」、A2' 工作地址区顶掉城市、
+#   C1 正文 token 当地点、F 介绍句拿 legal_name 且正文截断、G 公司地址行当公司、
+#   D 块在正文上方 description=None；实页探针 8 例 0 pass。
+# 红绿矩阵（/tmp 副本逐处回退，主线未动；恢复后 57 passed）：
+#   R1 body_start=1          → 2 failed（M1 两条）
+#   R2 薪资碎片不合并        → 2 failed（M3 两条）
+#   R3 地点兜底扫全文        → 16 failed（含 M4 两条与旧兜底守护）
+#   R4 介绍句放行            → 1 failed（M2-F）
+#   R5 品牌兜底不过守卫      → 1 failed（M2-G）
+#   R6 块上方不找正文        → 3 failed（S1 + 两条公司块用例）
+#   R7 不切站点导航          → 4 failed（full 四例）
+#   R8 区名不补城市          → 1 failed（「深圳 南山区」只留区）
+# 实页判据（notes/evidence-20261212，verifier 抓的未整理 innerText）：job1–job4 ×
+#   {full, main} 8/8 探针 PASS；job1/job4 五字段非空且 anchor=unresolved；job2/job3 是
+#   猎头帖（客户名脱敏）→ company/location 显式 null，不推定。
+# 既有探针不回归：career-compat-paste-fixes 的 16 条 16/16 PASS。
+# 本条只记证据，不参与任何用例；删除它不影响红绿。
+
 # ── 验证记录（实施岗回合 · 2026-12-12 · 纯注释，不含断言）──────────────────
 # card: bl-career-wave1-compat-entry--1.1  kind=implement  gate=compat-tests-green
 # 基线: 7d1d4d4e8f5360aa96ca5286408adb1404860f27  branch=integrate/recruitment-boss
