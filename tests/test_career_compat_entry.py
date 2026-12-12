@@ -701,6 +701,144 @@ def test_real_boss_capture_five_fields_non_empty(tag, shape):
     M.JobPosting(**job)
 
 
+@pytest.mark.parametrize("token", [
+    "Java", "MySQL", "SpringCloud", "MongoDB",
+    "微服务经验", "物联网经验", "分布式经验", "硬件协议对接经验者优先",
+])
+def test_skill_token_is_not_a_company_or_city(token):
+    """M1'（review 3.1 round2）：技能/经验标签词必须被认成标签，不是公司名也不是城市。
+
+    这条谓词是 M1' 的核心守卫：修前 `any(h in line for h in _COMPANY_HINTS)` 是裸子串
+    匹配（`"服务" in "微服务经验"`），技能标签因此被拔成公司名；同一个词又会被地点兜底
+    当成城市。谓词本身用参数化正/反例钉住（见下一条反向保护）。
+    """
+    assert C._is_skill_tag_line(token) is True
+
+
+@pytest.mark.parametrize("token", [
+    "一能充电", "深圳泓森绿色科技", "云帆科技有限公司", "星火数据",
+    "后端工程师（Java/区块链）", "岗位概述",
+])
+def test_real_company_or_title_is_not_skill_token(token):
+    """M1' 反向保护：真公司名/标题不得被技能词守卫误伤（否则宁缺不假变成宁缺全丢）。"""
+    assert C._is_skill_tag_line(token) is False
+
+
+def test_skill_tag_only_text_never_invents_company_or_city():
+    """M1'：只有技能标签、没有公司行与地点行时，公司/地点必须显式 null，不拿标签凑数。
+
+    修前基线：`company_display_name='微服务经验'`（`"服务"` 子串命中公司提示词）。
+    两个守卫各自被回退时这条都会红：回退公司守卫 → 修前同值；回退地点守卫 → `location`
+    变成 `'微服务经验'`/`'物联网经验'`（中文短词兜底把技能词当城市）。
+    """
+    text = """后端工程师
+20-35K
+微服务经验
+物联网经验
+职位描述
+1. 负责服务端研发。
+SpringCloud
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["company_display_name"] is None, "技能标签不是公司名"
+    assert job["location"] is None, "技能标签不是城市"
+
+
+def test_real_boss_jd_only_page_rejected_not_fake_job():
+    """M1'（本 change 自己的证据文件）：只贴「职位描述」块的真实复制 → 结构化拒绝。
+
+    修前实际输出：`title='Java'`、`company_display_name='微服务经验'`、`location='物联网经验'`
+    —— 技能标签冒充公司/城市，且假字段把缺失信号压到 1 项，`missing>=3` 的拒绝通道永不触发。
+    同一页带标题/薪资/公司块的 main 形态必须仍能解析（下半段是区分力对照）。
+    """
+    path = EVIDENCE / "job1_jd_only.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    res = C.extract_manual_paste(path.read_text(encoding="utf-8"))
+    assert res["status"] == "rejected", res
+    assert res["code"] == "not_a_job_posting"
+    assert "job" not in res, "拒绝时不得产出假岗位"
+    assert {"title", "salary", "location", "company"} <= set(res["missing_signals"])
+
+    same_jd = C.extract_manual_paste(
+        (EVIDENCE / "job1_main.txt").read_text(encoding="utf-8"))
+    assert same_jd["status"] == "ok", "同一段 JD 带页头时必须能解析"
+    assert same_jd["job"]["company_display_name"] == "一能充电"
+    assert same_jd["job"]["location"] == "深圳"
+
+
+def test_real_boss_header_only_page_never_puts_meta_into_description():
+    """M2'/S2：只复制页头（标题 + 「深圳 3-5年 本科」元信息行）时正文不得等于元信息行。"""
+    path = EVIDENCE / "job1_header.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    res = C.extract_manual_paste(path.read_text(encoding="utf-8"))
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["title"] == "后端工程师（Java/区块链）"
+    assert job["salary_text"] == "15-18K"
+    assert job["location"] == "深圳"
+    assert job["company_display_name"] is None, "页头没有公司行，宁缺不假"
+    assert job["description"] is None, "元信息行不是职位描述"
+    assert "3-5年" not in (job["description"] or "")
+
+
+@pytest.mark.parametrize("shape", ["full", "main"])
+def test_real_boss_description_stops_before_page_footer(shape):
+    """M2'（review 3.1 round2）：description 不得混入 BOSS 页脚/法务/SEO 段。
+
+    job1 页脚里有 BOSS 运营方（北京华品博睿）的法律全称、公司地址、举报邮箱与备案号；
+    这些写进 description 会让下游读者把 BOSS 当雇主。修前 tail 就是这几行。
+    """
+    path = EVIDENCE / f"job1_{shape}.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    res = C.extract_manual_paste(path.read_text(encoding="utf-8"))
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert desc, "真正文不得被截空"
+    assert "负责公司内部系统和智能碳表项目后端" in desc, "JD 正文必须保留"
+    for marker in ("北京华品博睿网络技术有限公司", "公司地址 北京市朝阳区",
+                   "违法和不良信息举报", "Copyright", "京ICP", "页面更新时间",
+                   "BOSS直聘严禁用人单位", "竞争力分析"):
+        assert marker not in desc, f"页脚段 {marker!r} 混进了 description"
+
+
+@pytest.mark.parametrize("tag", ["job2", "job3"])
+@pytest.mark.parametrize("shape", ["full", "main"])
+def test_real_boss_seo_footer_never_reaches_description(tag, shape):
+    """M2'：猎头帖的 SEO 城市串（「安康招聘」「首页深圳招聘·…」）与更新时间不得进正文。"""
+    path = EVIDENCE / f"{tag}_{shape}.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    res = C.extract_manual_paste(path.read_text(encoding="utf-8"))
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert desc, "真正文不得被截空"
+    for marker in ("页面更新时间", "安康招聘", "首页深圳招聘", "竞争力分析"):
+        assert marker not in desc, f"页脚/推荐位 {marker!r} 混进了 description"
+
+
+# ── 验证记录（career-wave1-compat-entry 5.1 重做 · 2026-12-12 · 纯注释）──────────
+# card: bl-career-wave1-compat-entry--5.1  kind=implement  gate=rework-findings-green
+# 基线: 981a040a119308edb4347ec240d99c71cacfa6a0  branch=integrate/recruitment-boss
+# 复跑（gate 原样命令）: /opt/homebrew/bin/python3 -m pytest tests/test_career_compat_entry.py -q
+#   → 80 passed；harness python3（3.13）同命令 → 80 passed；
+#   + tests/test_sources.py -q → 106 passed。
+# 负向对照（/tmp 副本，HEAD 版 compat_entry.py + 本文件）→ 23 failed / 57 passed；
+#   失败点就是本卡新增的 M1'/M2'/S2 用例（另 14 条是 `_is_skill_tag_line` 谓词在旧码上不存在）。
+# 逐守卫红绿矩阵（/tmp 副本逐处回退，主线未动；恢复后 80 passed）：
+#   R1 公司候选不排技能词 → 2 failed（skill-only + jd_only）
+#   R2 地点兜底不排技能词 → 2 failed（skill-only：loc='微服务经验'；jd_only）
+#   R3 不截页面尾部         → 6 failed（job1/job2/job3 × full/main 页脚断言）
+#   R4 正文不排元信息行     → 1 failed（header 形态 description='深圳 3-5年 本科'）
+#   R5 标题不排技能词       → 1 failed（jd_only：title='Java'，missing 不再含 title）
+# 既有探针不回归：change 自带 probe_live_page 8/8；career-compat-paste-fixes 16/16；
+#   probe_career_wave1 5/5；openspec validate career-wave1-compat-entry --strict → valid。
+# 本条只记证据，不参与任何用例；删除它不影响红绿。
+
 # ── 验证记录（career-wave1-compat-entry 1.1 实施岗回合 · 2026-12-12 · 纯注释）────
 # card: bl-career-wave1-compat-entry--1.1  kind=implement  gate=compat-tests-green
 # 基线: 973d5e92240ff4f8396b10d1e50b60c43c5a29c8  branch=integrate/recruitment-boss
