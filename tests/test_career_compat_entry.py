@@ -1406,6 +1406,127 @@ def test_benefit_word_never_becomes_location():
     assert res["job"]["company_display_name"] == "星火数据", "真公司名不得被跳过"
 
 
+# ── 9.1 round5 打回（M1 / M2 / S1）的判据物 · 2026-12-12 · card 9.1 ─────────────
+# 判据来源：tasks.md 9.1 与 round-5 review 的三条复现输入（F1 / F5 / G1 原样搬进来）。
+
+
+def test_numbered_body_line_with_copyright_statement_keeps_full_body():
+    """M1（round5）：带编号 + 句末标点的正文条目含「Copyright ©」不得截断正文。
+
+    修前 `_is_footer_start` 先判强标记、后判正文版式：一条「1. 审核对外文案中的
+    Copyright © 声明与授权链；」命中 `_FOOTER_SUBSTR`，整段 description 只剩
+    「职位描述」——五字段 gate 仍绿，属假成功 + 数据丢失。真页脚是「无编号、无句末标点
+    + 页脚形状」，版式守卫必须先行。
+    """
+    text = """法务专员
+12-20K
+北京·朝阳区
+3-5年
+本科
+星盾科技
+职位描述
+1. 审核对外文案中的 Copyright © 声明与授权链；
+2. 维护商标注册台账。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "授权链" in desc, f"正文条目被页脚标记误截：{desc!r}"
+    assert "商标注册台账" in desc, f"后续正文被连带截掉：{desc!r}"
+
+
+@pytest.mark.parametrize("offset", [0, 40], ids=["in_window", "outside_window"])
+def test_closed_job_state_line_keeps_title_and_location(offset):
+    """M2（round5）：状态条「招聘中」→「已关闭」后，导航词不得冒充 title/location。
+
+    offset=0 是页首窗口内变体（F5）；offset=40 把状态条挪到扫描窗口之外（F5b）。
+    修前状态文本是唯一版式锚：文案一变就不切导航，title 变「职位」、
+    location 变「海外·无障碍专区」。修法：位置锚（「职位名 + 尾部薪资」的标题行）
+    为主、状态词表为兜底——状态文案不可作为版式锚。
+    """
+    path = EVIDENCE / "job1_full.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    mutated = [ln.replace("招聘中", "已关闭", 1)
+               for ln in path.read_text(encoding="utf-8").splitlines()]
+    text = "\n".join(["前置无关行"] * offset + mutated)
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    job = res["job"]
+    assert job["title"] == "后端工程师（Java/区块链）", (
+        f"导航词当上了标题：{job['title']!r}")
+    assert job["location"] == "深圳", f"导航词当上了地点：{job['location']!r}"
+
+
+def test_state_word_inside_body_sentence_does_not_cut_body():
+    """M2 反向保护：正文句子里的「已关闭」（带上下文）不得被状态条规则截断。"""
+    text = """门店运营专员
+10-15K
+深圳·南山区
+1-3年
+大专
+星火数据
+职位描述
+1. 负责已关闭门店的资产清算与交接；
+2. 输出门店运营月报。
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "资产清算与交接" in desc and "门店运营月报" in desc, (
+        f"正文里的「已关闭」被当状态条截断：{desc!r}")
+
+
+def test_recruiter_card_does_not_eat_body_closing_sentence():
+    """S1（round5）：名片回溯不得把正文收尾短句当人物名吃掉。
+
+    修前回溯只认「≤20 字 + 无句末标点」：正文末行「以上岗位均提供五险一金」
+    （无标点短句）被当成名片首行，收尾句从 description 消失。回溯行必须带名片特征
+    （人名 / 头衔 / 公司名 / 活跃状态行），不能只靠「短」。
+    """
+    text = """高级后端工程师
+20-40K
+深圳·南山区
+3-5年
+本科
+星火数据
+职位描述
+1. 负责服务端研发。
+以上岗位均提供五险一金
+彭巍巍
+刚刚活跃
+一能充电
+·
+产品研发经理
+"""
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "以上岗位均提供五险一金" in desc, f"正文收尾句被名片回溯吃掉：{desc!r}"
+    assert "彭巍巍" not in desc, f"名片人名混进正文：{desc!r}"
+    assert "产品研发经理" not in desc, f"名片头衔混进正文：{desc!r}"
+
+
+def test_trailing_body_sentence_after_page_footer_kept():
+    """S1（round5，G1 形态）：页脚块之后粘着的正文收尾句不得静默丢弃。
+
+    拖选/反向选择会把 JD 收尾句粘在页脚之后（本用例在 job1_main 末行后追加
+    「以上岗位均提供五险一金」）。页脚块仍整段剔除，但这条无任何页脚信号的行
+    必须回到 description——静默丢数据与「假成功」同罪。
+    """
+    path = EVIDENCE / "job1_main.txt"
+    if not path.exists():
+        pytest.skip(f"真实页证据未入库：{path.name}")
+    text = path.read_text(encoding="utf-8").rstrip() + "\n以上岗位均提供五险一金\n"
+    res = C.extract_manual_paste(text)
+    assert res["status"] == "ok", res
+    desc = res["job"]["description"]
+    assert "以上岗位均提供五险一金" in desc, (
+        f"页脚之后的正文收尾句被丢弃：{desc[-60:]!r}")
+    for marker in ("页面更新时间", "Copyright", "京ICP", "城市招聘"):
+        assert marker not in desc, f"页脚 {marker!r} 被连带回收进正文"
+
+
 # ── 验证记录（career-wave1-compat-entry 8.1 round4 · 2026-12-12 · 纯注释）────────
 # card: bl-career-wave1-compat-entry--8.1  kind=implement  gate=round4-findings-closed
 # 基线: 77180bb1d70d8ffdbf33bc6498090db0b1dd760d  branch=integrate/recruitment-boss

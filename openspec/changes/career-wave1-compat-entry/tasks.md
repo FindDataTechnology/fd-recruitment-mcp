@@ -129,3 +129,5 @@
     落点：`compat_entry.py:109` 删裸「京ICP」、`:116` `_ICP_NUMBER_RE`、`:120` 形状改注册号形态、
     `:249/:253/:259` 版式守卫、`:286` 长公司名名片、`:551`/`:719` 公司块 ASCII 品牌 following、
     `:465` 福利词不当城市。`grep _is_candidate_company_line(` 两处调用点均传 following。未收口：本卡不 commit，CI 记 unknown。
+
+- [ ] 9.1 round-5 打回三条（M1 `_FOOTER_SUBSTR` 强标记判断在版式守卫之前→「Copyright © 授权链」正文被截，修法=版式守卫早退提前；M2 导航剥离锚定可变状态文本「招聘中」→职位关闭后 title/location 全污染，**状态文本不可作为版式锚**，改位置锚定+词表兜底；S1 名片回溯靠「短行」吃正文收尾句「以上岗位均提供五险一金」→回溯行须含人名/公司/头衔特征或紧邻活跃行，不能只靠短行） ；**F5b 窗口外状态条**（状态条挪到扫描窗外 → title 错位连锁失效，b7 实测比预期更坏）也要修到绿或记欠账理由 — **verify**: `python3 /tmp/career-71-accept.py` 退出码 0 = 16 项全过（当前 F1/F5/G1 3 FAIL + 12 PASS 不许回归；M1 版式守卫提前的修法见 b7 /tmp/fix-probe-r5 实证 120 测试全过）
